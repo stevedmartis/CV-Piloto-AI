@@ -31,6 +31,26 @@
   display: none !important;
 }
 
+
+/* Nunca subrayar textos ni datos de contacto dentro del CV (evita auto-enlaces del navegador/iOS) */
+.cv-page-print,
+.cv-page-print span,
+.cv-page-print p,
+.cv-page-print div,
+.cv-page-print a,
+.cv-page-print a span {
+  text-decoration: none !important;
+  text-decoration-line: none !important;
+}
+.cv-page-print span,
+.cv-page-print a {
+  border-bottom: none !important;
+}
+.cv-page-print a[x-apple-data-detectors] {
+  color: inherit !important;
+  text-decoration: none !important;
+}
+
 /* Print Specific Rules */
 @page {
   size: 210mm 279mm;

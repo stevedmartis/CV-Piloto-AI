@@ -296,6 +296,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
   const paginationKey = `${captureId}|${templateType}|${fontScale}|${spacingDensity}|${experiencesOnFirstPage}|${expSignature}`;
   const paginationKeyRef = useRef(paginationKey);
   const lastMoveKeyRef = useRef('');
+  const movesCountRef = useRef(0);
   const noPullPagesRef = useRef<Set<number>>(new Set());
 
   // Reiniciar la distribución cuando cambia el contenido o la configuración
@@ -303,6 +304,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
     if (paginationKeyRef.current === paginationKey) return;
     paginationKeyRef.current = paginationKey;
     lastMoveKeyRef.current = '';
+    movesCountRef.current = 0;
     noPullPagesRef.current = new Set();
     setPageChunks(buildInitialChunks());
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -342,20 +344,17 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
         const info = pageEls.map((pageEl, i) => {
           const rect = pageEl.getBoundingClientRect();
           const scalePage = rect.width / (pageEl.offsetWidth || PAGE_W) || 1;
-          // Desborde real: el contenido de la página excede la altura fija de la hoja
-          const overflowScroll = Math.max(0, pageEl.scrollHeight - pageEl.clientHeight);
           const cs = window.getComputedStyle(pageEl);
           const padBottom = parseFloat(cs.paddingBottom) || 0;
-          const innerBottom = (rect.height / scalePage) - padBottom;
+          const borderTop = parseFloat(cs.borderTopWidth) || 0;
+          // Borde inferior del contenido interno de la hoja (sin paddings ni bordes)
+          const innerBottom = borderTop + pageEl.clientHeight - padBottom;
+          // Desborde real por scroll del contenedor
+          const overflowScroll = Math.max(0, pageEl.scrollHeight - pageEl.clientHeight);
 
           const footerEl = pageEl.querySelector('[data-cv-footer]') as HTMLElement | null;
-          let limitTop = innerBottom - 8;
-          if (footerEl) {
-            const fRect = footerEl.getBoundingClientRect();
-            limitTop = Math.min(innerBottom, (fRect.top - rect.top) / scalePage);
-          }
-
           const listEl = pageEl.querySelector(`[data-cv-list="${i}"]`) as HTMLElement | null;
+
           let listBottom = 0;
           let gap = 0;
           if (listEl) {
@@ -365,7 +364,6 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
             gap = parseFloat(ls.rowGap || ls.gap || '0') || 0;
           }
 
-          // Respaldo: fondo real de las viñetas/empleos (solo si no hay scroll overflow)
           let maxJobBottom = 0;
           pageEl.querySelectorAll('[data-cv-job]').forEach(j => {
             const jr = j.getBoundingClientRect();
@@ -374,22 +372,50 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
               if (b > maxJobBottom) maxJobBottom = b;
             }
           });
-          const overflowJobs = Math.max(0, maxJobBottom - (innerBottom + 1));
+
+          let limitTop = innerBottom;
+          let footerBottomOverflow = 0;
+          let overlapListFooter = 0;
+          let footerBelowList = false;
+
+          if (footerEl) {
+            const fRect = footerEl.getBoundingClientRect();
+            const lRect = listEl ? listEl.getBoundingClientRect() : null;
+            const fTopRel = (fRect.top - rect.top) / scalePage;
+            const fBotRel = (fRect.bottom - rect.top) / scalePage;
+            footerBottomOverflow = Math.max(0, fBotRel - innerBottom);
+
+            if (lRect) {
+              const overlapW = Math.min(fRect.right, lRect.right) - Math.max(fRect.left, lRect.left);
+              // Si el pie comparte la columna horizontal con la lista, la lista no puede invadirlo
+              footerBelowList = overlapW > 0 && overlapW >= Math.min(fRect.width, lRect.width) * 0.4;
+            }
+            if (footerBelowList) {
+              limitTop = Math.min(innerBottom, fTopRel);
+              overlapListFooter = Math.max(0, maxJobBottom - (limitTop - 4));
+            } else {
+              overlapListFooter = Math.max(0, maxJobBottom - (innerBottom + 1));
+            }
+          } else {
+            overlapListFooter = Math.max(0, maxJobBottom - (innerBottom + 1));
+          }
 
           return {
-            overflow: Math.max(overflowScroll, overflowJobs),
+            overflow: Math.max(overflowScroll, footerBottomOverflow, overlapListFooter),
             listBottom,
-            limitTop,
+            limitTop: Math.max(40, limitTop - 6),
             gap,
           };
         });
 
         const tryMove = (nextChunks: number[][], tag: string): boolean => {
+          if (movesCountRef.current >= 40) return false;
           const key = JSON.stringify(nextChunks);
           if (key === JSON.stringify(chunks)) return false;
           const guard = `${tag}|${key}`;
           if (lastMoveKeyRef.current === guard) return false;
           lastMoveKeyRef.current = guard;
+          movesCountRef.current += 1;
           pageChunksRef.current = nextChunks;
           setPageChunks(nextChunks);
           return true;
@@ -397,7 +423,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
 
         // 1) Desborde en página 1 → el último empleo pasa a la continuación
         const p1 = info[0];
-        if (p1 && p1.overflow > 1.5) {
+        if (p1 && p1.overflow > 2) {
           const c0 = chunks[0] || [];
           if (c0.length > 0) {
             const next = chunks.map(c => [...c]);
@@ -412,7 +438,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
         for (let i = 1; i < info.length; i++) {
           const pg = info[i];
           const chunk = chunks[i] || [];
-          if (pg.overflow > 1.5 && chunk.length > 1) {
+          if (pg.overflow > 2 && chunk.length > 1) {
             noPullPagesRef.current.add(i);
             const next = chunks.map(c => [...c]);
             const moved = next[i].pop()!;
@@ -438,7 +464,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
           const currentLen = (chunks[i] || []).length;
           const needed = jh + (currentLen > 0 ? pg.gap : 0);
           const free = pg.limitTop - pg.listBottom;
-          if (pg.overflow <= 1 && free > needed + 28) {
+          if (pg.overflow <= 2 && free > needed + 28) {
             const next = chunks.map(c => [...c]);
             if (!next[i]) next[i] = [];
             next[i].push(next[i + 1].shift()!);
@@ -473,14 +499,69 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
       }
     };
 
-    const timer = window.setTimeout(runMeasure, 140);
-    // El contenedor oculto para window.print() está en display:none en pantalla:
-    // al imprimir directamente con Ctrl+P se mide antes de generar la hoja.
+    let measureTimer: number | null = null;
+    const scheduleMeasure = (delay = 90) => {
+      if (cancelled) return;
+      if (measureTimer !== null) window.clearTimeout(measureTimer);
+      measureTimer = window.setTimeout(runMeasure, delay);
+    };
+
+    scheduleMeasure(90);
+
+    // Re-medir cuando cambia la visibilidad o tamaño real del contenedor (p. ej. pestaña
+    // Documento oculta con display:none que pasa a visible) o la altura de los bloques.
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver((entries) => {
+        if (cancelled) return;
+        for (const e of entries) {
+          const r = (e.target as HTMLElement).getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            scheduleMeasure(90);
+            break;
+          }
+        }
+      });
+      ro.observe(root);
+      root.querySelectorAll('[data-cv-job], [data-cv-list], [data-cv-footer]').forEach(el => ro!.observe(el));
+    }
+
+    // Re-medir cuando las fuentes web terminan de cargar (cambian saltos de línea y alturas)
+    let fontsDone = false;
+    const handleFontsLoaded = () => {
+      if (cancelled) return;
+      fontsDone = true;
+      scheduleMeasure(120);
+    };
+    if (typeof document !== 'undefined' && (document as any).fonts) {
+      const fset = (document as any).fonts;
+      if (fset.ready && typeof fset.ready.then === 'function') fset.ready.then(handleFontsLoaded).catch(() => {});
+      if (typeof fset.addEventListener === 'function') fset.addEventListener('loadingdone', handleFontsLoaded);
+    }
+
+    // Salvaguarda adicional: si una página visible presenta overflow persistente, reintenta medir.
+    const fallbackInterval = window.setInterval(() => {
+      if (cancelled) return;
+      const firstPage = root.querySelector('[data-cv-page="0"]') as HTMLElement | null;
+      if (firstPage) {
+        const r = firstPage.getBoundingClientRect();
+        if (r.width > 0 && firstPage.scrollHeight - firstPage.clientHeight > 2 && movesCountRef.current < 40) {
+          scheduleMeasure(80);
+        }
+      }
+    }, 1500);
+
     const handleBeforePrint = () => runMeasure();
     window.addEventListener('beforeprint', handleBeforePrint);
     return () => {
       cancelled = true;
-      clearTimeout(timer);
+      if (measureTimer !== null) window.clearTimeout(measureTimer);
+      window.clearInterval(fallbackInterval);
+      ro?.disconnect();
+      if (typeof document !== 'undefined' && (document as any).fonts) {
+        const fset = (document as any).fonts;
+        if (typeof fset.removeEventListener === 'function') fset.removeEventListener('loadingdone', handleFontsLoaded);
+      }
       window.removeEventListener('beforeprint', handleBeforePrint);
     };
   }, [pageChunks, paginationKey, cvData, templateType, experiencesOnFirstPage, fontScale, spacingDensity, captureId]);
@@ -1900,7 +1981,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                         )}
                       </div>
 
-                      <div className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                      <div data-cv-footer className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
                         <span>{personalInfo.name}</span>
                         <span className="font-bold">Pág. {pageNumber}/{totalPages}</span>
                       </div>

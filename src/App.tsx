@@ -1243,7 +1243,11 @@ export default function App() {
     // Formulario o Diseño, abrimos la pestaña Documento antes de capturar.
     if (activeTab !== 'document') {
       setActiveTab('document');
-      await new Promise((resolve) => setTimeout(resolve, 500));
+      // Esperar a que el observador de redimensionamiento termine de reempaquetar páginas
+      await new Promise((resolve) => setTimeout(resolve, 1400));
+    } else {
+      // Pequeña espera extra por si acabó de cambiar una fuente o contenido
+      await new Promise((resolve) => setTimeout(resolve, 300));
     }
 
     const captureResult = getCaptureContainer();
@@ -1262,8 +1266,8 @@ export default function App() {
     const originalGetComputedStyle = window.getComputedStyle;
 
     try {
-      // Small pause to let any transition finish
-      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Small pause to let any transition finish and pagination settle
+      await new Promise((resolve) => setTimeout(resolve, 500));
 
       // Hook getComputedStyle to sanitize colors computed dynamically by the browser
       const wrapStyle = (style: CSSStyleDeclaration) => {
@@ -1354,6 +1358,11 @@ export default function App() {
               const styleAttr = el.getAttribute('style');
               if (styleAttr && (styleAttr.includes('oklch') || styleAttr.includes('oklab'))) {
                 el.setAttribute('style', convertOklchToRgb(styleAttr));
+              }
+              if (el.style) {
+                el.style.textDecoration = 'none';
+                el.style.textDecorationLine = 'none';
+                if (el.tagName === 'A' || el.tagName === 'SPAN' || el.tagName === 'P') el.style.borderBottom = 'none';
               }
             });
 

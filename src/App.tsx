@@ -213,6 +213,11 @@ const getVersionSearchMatch = (v: CVVersion, query: string): {
   };
 };
 
+// Página lógica 210 × 279 mm (ancho A4, alto Letter). Cada hoja lógica cabe
+// sin partirse tanto en hojas A4 como Letter (incluida impresión desde iOS).
+const PAGE_W = 794;
+const PAGE_H = 1054;
+
 export default function App() {
   // Master candidate base profile loaded from LinkedIn / PDF / manual input
   const [masterProfile, setMasterProfile] = useState<CVData | null>(() => {
@@ -558,7 +563,7 @@ export default function App() {
     setSpacingDensity(density);
   };
 
-  const [previewMode, setPreviewMode] = useState<'adapted' | 'original' | 'compare'>('original');
+  const [previewMode, setPreviewMode] = useState<'adapted' | 'original' | 'compare'>('adapted');
   const [layoutStatus, setLayoutStatus] = useState<{
     page1FillPercent: number;
     page1OverflowPx: number;
@@ -711,7 +716,10 @@ export default function App() {
     return getOriginalVersionData(versions.find(v => v.id === activeVersionId));
   };
 
-  const hasChanges = JSON.stringify(cvData) !== JSON.stringify(getBaseTemplateData());
+  const activeVersionForPreview = versions.find(v => v.id === activeVersionId);
+  const hasChanges =
+    JSON.stringify(cvData) !== JSON.stringify(getBaseTemplateData()) ||
+    !!activeVersionForPreview?.adaptedFromOriginal;
 
   // Search & Filter state for CV versions panel
   const [searchQuery, setSearchQuery] = useState('');
@@ -838,7 +846,9 @@ export default function App() {
         };
         applyThemePalette(activeTheme);
         // Reset preview mode to original or adapted based on modification status
-        const isModified = JSON.stringify(loadedData) !== JSON.stringify(getOriginalVersionData(active));
+        const isModified =
+          JSON.stringify(loadedData) !== JSON.stringify(getOriginalVersionData(active)) ||
+          !!active.adaptedFromOriginal;
         setPreviewMode(isModified ? 'adapted' : 'original');
       }
     }
@@ -1251,13 +1261,11 @@ export default function App() {
 
       // Find pages by id or by class inside container
       const pageElements = Array.from(element.querySelectorAll('.cv-page-print')) as HTMLElement[];
-      const page1 = document.getElementById(`${elementId}-p1`) || pageElements[0];
-      const page2 = document.getElementById(`${elementId}-p2`) || pageElements[1];
 
       const pdf = new jsPDF({
         orientation: 'portrait',
         unit: 'mm',
-        format: 'a4'
+        format: [210, 279]
       });
 
       const capturePage = async (pageElement: HTMLElement, isFirst: boolean, pageNum: number) => {
@@ -1267,8 +1275,8 @@ export default function App() {
           useCORS: true,
           logging: false,
           backgroundColor: '#ffffff',
-          windowWidth: 794,  // Forces standard A4 width
-          windowHeight: 1123, // Force standard A4 height
+          windowWidth: PAGE_W,  // Ancho lógico de página
+          windowHeight: PAGE_H, // Alto lógico de página (279 mm)
           onclone: (clonedDoc) => {
             const clonedElement = clonedDoc.getElementById(pageElement.id) || clonedDoc.querySelector(`[id="${pageElement.id}"]`) || clonedDoc.querySelector('.cv-page-print');
 
@@ -1305,12 +1313,12 @@ export default function App() {
             // C. Force standard A4 sizing and eliminate all unwanted transforms, borders, shadows & margins
             clonedDoc.querySelectorAll('.scale-wrapper').forEach((w: any) => {
               w.style.setProperty('transform', 'none', 'important');
-              w.style.setProperty('width', '794px', 'important');
-              w.style.setProperty('min-width', '794px', 'important');
-              w.style.setProperty('max-width', '794px', 'important');
-              w.style.setProperty('height', '1123px', 'important');
-              w.style.setProperty('min-height', '1123px', 'important');
-              w.style.setProperty('max-height', '1123px', 'important');
+              w.style.setProperty('width', `${PAGE_W}px`, 'important');
+              w.style.setProperty('min-width', `${PAGE_W}px`, 'important');
+              w.style.setProperty('max-width', `${PAGE_W}px`, 'important');
+              w.style.setProperty('height', `${PAGE_H}px`, 'important');
+              w.style.setProperty('min-height', `${PAGE_H}px`, 'important');
+              w.style.setProperty('max-height', `${PAGE_H}px`, 'important');
               w.style.setProperty('margin', '0', 'important');
               w.style.setProperty('padding', '0', 'important');
               w.style.setProperty('overflow', 'visible', 'important');
@@ -1319,12 +1327,12 @@ export default function App() {
             clonedDoc.querySelectorAll('.cv-page-print').forEach((p: any) => {
               p.style.setProperty('transform', 'none', 'important');
               p.style.setProperty('transform-origin', 'top left', 'important');
-              p.style.setProperty('width', '794px', 'important');
-              p.style.setProperty('min-width', '794px', 'important');
-              p.style.setProperty('max-width', '794px', 'important');
-              p.style.setProperty('height', '1123px', 'important');
-              p.style.setProperty('min-height', '1123px', 'important');
-              p.style.setProperty('max-height', '1123px', 'important');
+              p.style.setProperty('width', `${PAGE_W}px`, 'important');
+              p.style.setProperty('min-width', `${PAGE_W}px`, 'important');
+              p.style.setProperty('max-width', `${PAGE_W}px`, 'important');
+              p.style.setProperty('height', `${PAGE_H}px`, 'important');
+              p.style.setProperty('min-height', `${PAGE_H}px`, 'important');
+              p.style.setProperty('max-height', `${PAGE_H}px`, 'important');
               p.style.setProperty('margin', '0', 'important');
               p.style.setProperty('box-shadow', 'none', 'important');
               p.style.setProperty('border', 'none', 'important');
@@ -1332,12 +1340,12 @@ export default function App() {
             });
 
             if (clonedElement) {
-              (clonedElement as HTMLElement).style.setProperty('width', '794px', 'important');
-              (clonedElement as HTMLElement).style.setProperty('min-width', '794px', 'important');
-              (clonedElement as HTMLElement).style.setProperty('max-width', '794px', 'important');
-              (clonedElement as HTMLElement).style.setProperty('height', '1123px', 'important');
-              (clonedElement as HTMLElement).style.setProperty('min-height', '1123px', 'important');
-              (clonedElement as HTMLElement).style.setProperty('max-height', '1123px', 'important');
+              (clonedElement as HTMLElement).style.setProperty('width', `${PAGE_W}px`, 'important');
+              (clonedElement as HTMLElement).style.setProperty('min-width', `${PAGE_W}px`, 'important');
+              (clonedElement as HTMLElement).style.setProperty('max-width', `${PAGE_W}px`, 'important');
+              (clonedElement as HTMLElement).style.setProperty('height', `${PAGE_H}px`, 'important');
+              (clonedElement as HTMLElement).style.setProperty('min-height', `${PAGE_H}px`, 'important');
+              (clonedElement as HTMLElement).style.setProperty('max-height', `${PAGE_H}px`, 'important');
               (clonedElement as HTMLElement).style.setProperty('margin', '0', 'important');
               (clonedElement as HTMLElement).style.setProperty('box-shadow', 'none', 'important');
               (clonedElement as HTMLElement).style.setProperty('border', 'none', 'important');
@@ -1350,16 +1358,12 @@ export default function App() {
         if (!isFirst) {
           pdf.addPage();
         }
-        pdf.addImage(imgData, 'PNG', 0, 0, 210, 297, undefined, 'FAST');
+        pdf.addImage(imgData, 'PNG', 0, 0, 210, 279, undefined, 'FAST');
       };
 
-      if (page1 && page2) {
-        await capturePage(page1, true, 1);
-        await capturePage(page2, false, 2);
-      } else if (page1) {
-        await capturePage(page1, true, 1);
-      } else {
-        await capturePage(element, true, 1);
+      const exportPages = pageElements.length > 0 ? pageElements : [element];
+      for (let i = 0; i < exportPages.length; i++) {
+        await capturePage(exportPages[i], i === 0, i + 1);
       }
 
       const activeVersion = versions.find(v => v.id === activeVersionId);
@@ -1451,9 +1455,9 @@ export default function App() {
             clone.style.width = '210mm';
             clone.style.minWidth = '210mm';
             clone.style.maxWidth = '210mm';
-            clone.style.height = '297mm';
-            clone.style.minHeight = '297mm';
-            clone.style.maxHeight = '297mm';
+            clone.style.height = '279mm';
+            clone.style.minHeight = '279mm';
+            clone.style.maxHeight = '279mm';
             clone.style.margin = '0 auto';
             clone.style.boxSizing = 'border-box';
             clone.style.boxShadow = 'none';
@@ -1480,7 +1484,7 @@ export default function App() {
               ${headContent}
               <style>
                 @page {
-                  size: A4 portrait;
+                  size: 210mm 279mm;
                   margin: 0mm !important;
                 }
                 *, *::before, *::after {
@@ -1568,9 +1572,9 @@ export default function App() {
                   width: 210mm !important;
                   min-width: 210mm !important;
                   max-width: 210mm !important;
-                  height: 297mm !important;
-                  min-height: 297mm !important;
-                  max-height: 297mm !important;
+                  height: 279mm !important;
+                  min-height: 279mm !important;
+                  max-height: 279mm !important;
                   box-sizing: border-box !important;
                   background: white !important;
                   box-shadow: 0 10px 30px rgba(0,0,0,0.45) !important;
@@ -1598,7 +1602,7 @@ export default function App() {
                 }
                 @media print {
                   @page {
-                    size: A4 portrait;
+                    size: 210mm 279mm;
                     margin: 0mm !important;
                   }
                   html, body {
@@ -1621,9 +1625,9 @@ export default function App() {
                     padding: 0 !important;
                     margin: 0 !important;
                     width: 210mm !important;
-                    height: 297mm !important;
-                    min-height: 297mm !important;
-                    max-height: 297mm !important;
+                    height: 279mm !important;
+                    min-height: 279mm !important;
+                    max-height: 279mm !important;
                     overflow: hidden !important;
                     page-break-inside: avoid !important;
                     break-inside: avoid !important;
@@ -1641,9 +1645,9 @@ export default function App() {
                     width: 210mm !important;
                     min-width: 210mm !important;
                     max-width: 210mm !important;
-                    height: 297mm !important;
-                    min-height: 297mm !important;
-                    max-height: 297mm !important;
+                    height: 279mm !important;
+                    min-height: 279mm !important;
+                    max-height: 279mm !important;
                     box-sizing: border-box !important;
                     page-break-inside: avoid !important;
                     break-inside: avoid !important;
@@ -1670,7 +1674,7 @@ export default function App() {
               <script>
                 (function () {
                   var A4_WIDTH = 794;
-                  var A4_HEIGHT = 1123;
+                  var A4_HEIGHT = 1054;
                   function fitPages() {
                     var viewportWidth = document.documentElement.clientWidth || window.innerWidth;
                     var scale = viewportWidth < 840 ? Math.min(1, (viewportWidth - 16) / A4_WIDTH) : 1;
@@ -1767,9 +1771,9 @@ export default function App() {
           clone.style.width = '210mm';
           clone.style.minWidth = '210mm';
           clone.style.maxWidth = '210mm';
-          clone.style.height = '297mm';
-          clone.style.minHeight = '297mm';
-          clone.style.maxHeight = '297mm';
+          clone.style.height = '279mm';
+          clone.style.minHeight = '279mm';
+          clone.style.maxHeight = '279mm';
           clone.style.margin = '0 auto';
           clone.style.boxSizing = 'border-box';
           clone.style.boxShadow = 'none';
@@ -1799,7 +1803,7 @@ export default function App() {
             ${headContent}
             <style>
               @page {
-                size: 210mm 297mm;
+                size: 210mm 279mm;
                 margin: 0mm !important;
               }
               *, *::before, *::after {
@@ -1819,7 +1823,7 @@ export default function App() {
                 padding: 0 !important;
                 margin: 0 !important;
                 width: 210mm !important;
-                height: 297mm !important;
+                height: 279mm !important;
                 page-break-inside: avoid !important;
                 break-inside: avoid !important;
                 page-break-after: always !important;
@@ -1832,9 +1836,9 @@ export default function App() {
               }
               .cv-page-print {
                 width: 210mm !important;
-                height: 297mm !important;
-                min-height: 297mm !important;
-                max-height: 297mm !important;
+                height: 279mm !important;
+                min-height: 279mm !important;
+                max-height: 279mm !important;
                 margin: 0 auto !important;
                 box-shadow: none !important;
                 border: none !important;
@@ -1951,6 +1955,8 @@ export default function App() {
       const active = versions.find(v => v.id === activeVersionId);
       const baseData = cloneCvData(getOriginalVersionData(active));
       setCvData(baseData);
+      setPreviewMode('original');
+      setVersions(prev => prev.map(v => v.id === activeVersionId ? { ...v, adaptedFromOriginal: false, lastModified: new Date().toISOString() } : v));
       setChatHistory([]);
       setHighlightSection(null);
     }
@@ -2050,7 +2056,9 @@ export default function App() {
   const handleCreateNewVersion = (
     name: string,
     templateType: 'esteban' | 'ejecutivo' | 'minimalista' | 'upload' | 'fotografico' | 'blank' | 'custom',
-    fileData?: CVData
+    fileData?: CVData,
+    originalSnapshot?: CVData,
+    adaptedFromOriginal?: boolean
   ) => {
     let initialData: CVData;
 
@@ -2137,7 +2145,8 @@ export default function App() {
       name: name.trim() || defaultTitle,
       lastModified: new Date().toISOString(),
       data: safeData,
-      originalData: cloneCvData(safeData),
+      originalData: cloneCvData(originalSnapshot || safeData),
+      adaptedFromOriginal: Boolean(adaptedFromOriginal),
       themeColors: templatePalette,
       chatHistory: [],
       templateType: storedTemplate
@@ -2156,10 +2165,18 @@ export default function App() {
     importedCv: CVData,
     mode: 'create_version' | 'save_master' | 'apply_current' | 'edit_manual' | 'open_assistant',
     summary?: any,
-    targetTemplate?: 'esteban' | 'ejecutivo' | 'minimalista' | 'fotografico' | 'custom'
+    targetTemplate?: 'esteban' | 'ejecutivo' | 'minimalista' | 'fotografico' | 'custom',
+    sourceOriginalData?: CVData | null
   ) => {
     const sanitized = ensureCvDataDefaults(importedCv);
     const chosenTemplate = targetTemplate || 'esteban';
+    // Snapshot "Antes (Original)": si el parseo entrega la extracción fiel del
+    // documento subido, la guardamos como original real (pre-optimización).
+    // Si no (JSON, blanco, copia sin transformar), el original es el mismo dato.
+    const originalSnapshot = sourceOriginalData
+      ? ensureCvDataDefaults(cloneCvData(sourceOriginalData))
+      : cloneCvData(sanitized);
+    const wasAdaptedFromUpload = Boolean(sourceOriginalData);
 
     // Preserve existing photo if imported CV does not provide one
     const existingPhoto = localStorage.getItem('cv_expert_global_photo') || masterProfile?.personalInfo?.photo || cvData?.personalInfo?.photo || '';
@@ -2197,7 +2214,8 @@ export default function App() {
         return {
           ...v,
           data: sanitized,
-          originalData: cloneCvData(sanitized),
+          originalData: cloneCvData(originalSnapshot),
+          adaptedFromOriginal: wasAdaptedFromUpload,
           templateType: chosenTemplate,
           themeColors: chosenPalette,
           lastModified: new Date().toISOString()
@@ -2225,24 +2243,21 @@ export default function App() {
       const candidateFirstName = sanitized.personalInfo?.name?.trim()?.split(' ')[0];
       const candName = candidateFirstName ? `CV ${candidateFirstName}` : 'Currículum Optimizado';
 
-      // Auto-calculate balanced page distribution for multi-experience CVs
-      if (sanitized.experience && sanitized.experience.length >= 5) {
-        const balancedPageCount = Math.min(4, Math.ceil(sanitized.experience.length / 2));
-        setExperiencesOnFirstPage(balancedPageCount);
-        setSpacingDensity('compact');
-      }
-
+      // El paginado de experiencias es automático en CvPreview (mide bloques
+      // reales y evita títulos huérfanos); no forzamos conteos manuales aquí.
       if (activeVersionId) {
         setVersions(prev => prev.map(v => v.id === activeVersionId ? {
           ...v,
           name: v.name.includes('Nuevo') || v.name.includes('Esteban') ? candName : v.name,
           data: sanitized,
-          originalData: cloneCvData(sanitized),
+          originalData: cloneCvData(originalSnapshot),
+          adaptedFromOriginal: wasAdaptedFromUpload,
           templateType: chosenTemplate,
           themeColors: chosenPalette,
           lastModified: new Date().toISOString()
         } : v));
         setCvData(sanitized);
+        setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
         setActiveTab('editor');
       } else {
         const newId = `cv-${Date.now()}`;
@@ -2251,7 +2266,8 @@ export default function App() {
           name: candName,
           lastModified: new Date().toISOString(),
           data: sanitized,
-          originalData: cloneCvData(sanitized),
+          originalData: cloneCvData(originalSnapshot),
+          adaptedFromOriginal: wasAdaptedFromUpload,
           themeColors: chosenPalette,
           chatHistory: [],
           templateType: chosenTemplate
@@ -2259,11 +2275,13 @@ export default function App() {
         setVersions(prev => [...prev, newVersion]);
         setActiveVersionId(newId);
         setCvData(sanitized);
+        setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
         setActiveTab('editor');
       }
     } else if (mode === 'open_assistant') {
       if (activeVersionId) {
         setCvData(sanitized);
+        setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
         setActiveTab('chat');
       } else {
         const candName = sanitized.personalInfo.name ? `CV ${sanitized.personalInfo.name}` : 'Currículum Base';
@@ -2273,7 +2291,8 @@ export default function App() {
           name: candName,
           lastModified: new Date().toISOString(),
           data: sanitized,
-          originalData: cloneCvData(sanitized),
+          originalData: cloneCvData(originalSnapshot),
+          adaptedFromOriginal: wasAdaptedFromUpload,
           themeColors: chosenPalette,
           chatHistory: [],
           templateType: chosenTemplate
@@ -2281,11 +2300,12 @@ export default function App() {
         setVersions(prev => [...prev, newVersion]);
         setActiveVersionId(newId);
         setCvData(sanitized);
+        setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
         setActiveTab('chat');
       }
     } else if (mode === 'create_version') {
       const candName = sanitized.personalInfo.name ? `CV ${sanitized.personalInfo.name}` : 'Nuevo Currículum Base';
-      handleCreateNewVersion(candName, chosenTemplate, sanitized);
+      handleCreateNewVersion(candName, chosenTemplate, sanitized, wasAdaptedFromUpload ? originalSnapshot : undefined, wasAdaptedFromUpload);
     }
   };
 
@@ -3861,7 +3881,26 @@ export default function App() {
   }
 
   // ─── EDITOR VIEW (When activeVersionId is selected) ───
-  const activeTemplateType = versions.find(v => v.id === activeVersionId)?.templateType || 'esteban';
+  const activeVersion = versions.find(v => v.id === activeVersionId);
+  const activeTemplateType = activeVersion?.templateType || 'esteban';
+
+  // "Antes (Original)": si la versión viene de subir un CV y aplicar plantilla,
+  // mostramos la extracción fiel del documento subido con su diseño detectado
+  // (plantilla custom + paleta original), no el CV adaptado.
+  const getOriginalPreviewConfig = (): { templateType: CVVersion['templateType']; themeColors: ThemeColors } => {
+    if (!activeVersion?.adaptedFromOriginal || !activeVersion.originalData) {
+      return { templateType: activeTemplateType, themeColors };
+    }
+    const base = getTemplateDefaultTheme('custom');
+    const traits = activeVersion.originalData.designTraits;
+    const palette: ThemeColors = {
+      ...base,
+      ...(traits?.primaryColor ? { primary: traits.primaryColor, textDark: traits.primaryColor } : {}),
+      ...(traits?.secondaryColor ? { secondary: traits.secondaryColor, accent: traits.secondaryColor } : {}),
+    };
+    return { templateType: 'custom', themeColors: palette };
+  };
+  const originalPreviewConfig = getOriginalPreviewConfig();
 
   return (
     <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#09090b] text-zinc-100 flex flex-col font-sans">
@@ -4260,8 +4299,8 @@ export default function App() {
                   cvData={getBaseTemplateData()}
                   highlightSection={null}
                   captureId="cv-capture-area-original"
-                  templateType={activeTemplateType}
-                  themeColors={themeColors}
+                  templateType={originalPreviewConfig.templateType}
+                  themeColors={originalPreviewConfig.themeColors}
                   experiencesOnFirstPage={experiencesOnFirstPage}
                   fontScale={fontScale}
                   spacingDensity={spacingDensity}
@@ -4285,8 +4324,8 @@ export default function App() {
                         cvData={getBaseTemplateData()}
                         highlightSection={null}
                         captureId="cv-capture-area-original"
-                        templateType={activeTemplateType}
-                        themeColors={themeColors}
+                        templateType={originalPreviewConfig.templateType}
+                        themeColors={originalPreviewConfig.themeColors}
                         experiencesOnFirstPage={experiencesOnFirstPage}
                         fontScale={fontScale}
                         spacingDensity={spacingDensity}
@@ -4329,6 +4368,7 @@ export default function App() {
         <CvPreview
           cvData={cvData}
           highlightSection={null}
+          captureId="cv-print-hidden"
           templateType={activeTemplateType}
           themeColors={themeColors}
           experiencesOnFirstPage={experiencesOnFirstPage}

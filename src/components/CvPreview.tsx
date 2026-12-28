@@ -5,6 +5,10 @@ import { Mail, Phone, MapPin, Linkedin, Briefcase } from 'lucide-react';
 
 import { calculateDurationFromDateRange } from '../utils/cvHelper';
 
+// Página lógica 210 × 279 mm (alto Letter, cabe sin partirse en A4 y Letter)
+const PAGE_W = 794;
+const PAGE_H = 1054;
+
 const parsePeriod = (period: string) => {
   if (!period) return { dateRange: '', duration: '' };
   const openParenIndex = period.indexOf('(');
@@ -242,7 +246,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
 
   const wrapperStyle = {
     width: '100%',
-    height: `${1123 * scaleFactor}px`,
+    height: `${PAGE_H * scaleFactor}px`,
     display: 'flex',
     justifyContent: 'center',
     overflow: 'hidden',
@@ -250,18 +254,14 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
   };
 
   const pageStyle = {
-    width: '794px',
-    height: '1123px',
-    minHeight: '1123px',
-    maxHeight: '1123px',
+    width: `${PAGE_W}px`,
+    height: `${PAGE_H}px`,
+    minHeight: `${PAGE_H}px`,
+    maxHeight: `${PAGE_H}px`,
     transform: `scale(${scaleFactor})`,
     transformOrigin: 'top center',
     flexShrink: 0,
   };
-
-  // Divide experiences across pages dynamically based on user setting
-  const firstPageExperience = experience.slice(0, experiencesOnFirstPage);
-  const secondPageExperience = experience.slice(experiencesOnFirstPage);
 
   // Load colors dynamically: prop -> localStorage -> DEFAULT_THEME_COLORS
   const colors: ThemeColors = (() => {
@@ -275,214 +275,226 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
     return DEFAULT_THEME_COLORS;
   })();
 
-  // Dynamic layout / space measuring for Page 1
+  // ─── Paginado automático real ───
+  // Los empleos son bloques indivisibles: medimos la altura real renderizada
+  // de cada página y reempaquetamos los bloques completos en tantas páginas
+  // como hagan falta. Así nunca queda un título huérfano ni se corta contenido.
+  const expSignature = JSON.stringify(experience ?? []);
+  const buildInitialChunks = (): number[][] => {
+    const total = experience?.length || 0;
+    const requested = Math.max(0, Math.min(total, experiencesOnFirstPage));
+    const chunks: number[][] = [];
+    chunks.push(Array.from({ length: requested }, (_, i) => i));
+    const rest = Array.from({ length: total - requested }, (_, i) => i + requested);
+    if (rest.length > 0) chunks.push(rest);
+    return chunks;
+  };
+
+  const [pageChunks, setPageChunks] = useState<number[][]>(buildInitialChunks);
+  const pageChunksRef = useRef(pageChunks);
+  pageChunksRef.current = pageChunks;
+  const paginationKey = `${captureId}|${templateType}|${fontScale}|${spacingDensity}|${experiencesOnFirstPage}|${expSignature}`;
+  const paginationKeyRef = useRef(paginationKey);
+  const lastMoveKeyRef = useRef('');
+  const noPullPagesRef = useRef<Set<number>>(new Set());
+
+  // Reiniciar la distribución cuando cambia el contenido o la configuración
   useEffect(() => {
-    const measureLayout = () => {
-      const page1 = document.getElementById(`${captureId}-p1`);
-      if (!page1) return;
+    if (paginationKeyRef.current === paginationKey) return;
+    paginationKeyRef.current = paginationKey;
+    lastMoveKeyRef.current = '';
+    noPullPagesRef.current = new Set();
+    setPageChunks(buildInitialChunks());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [paginationKey]);
 
+  // Medición y reempaquetado tras cada render
+  useEffect(() => {
+    if (paginationKeyRef.current !== paginationKey) return;
+    const root = localRef.current;
+    if (!root) return;
+    let cancelled = false;
+
+    const runMeasure = () => {
+      if (cancelled || !root.isConnected) return;
       try {
-        const unscaledW = page1.offsetWidth;
-        if (unscaledW === 0) return; // Not visible yet
+        const pageEls = (Array.from(root.querySelectorAll('[data-cv-page]')) as HTMLElement[])
+          .sort((a, b) => Number(a.getAttribute('data-cv-page')) - Number(b.getAttribute('data-cv-page')));
+        if (pageEls.length === 0) return;
+        const firstRect = pageEls[0].getBoundingClientRect();
+        if (firstRect.width <= 0 || firstRect.height <= 0) return; // oculto (print/display:none)
 
-        const scale = page1.getBoundingClientRect().width / unscaledW;
-        const targetHeight = unscaledW * 1.41428; // Standard A4 aspect ratio (297 / 210)
+        const unscaledW = pageEls[0].offsetWidth || PAGE_W;
+        const scale = firstRect.width / unscaledW;
+        if (!scale || scale <= 0) return;
 
-        // Find children of page1
-        const upperContent = page1.firstElementChild as HTMLElement | null;
-        const footer = page1.lastElementChild as HTMLElement | null;
+        const jobHeights: Record<number, number> = {};
+        root.querySelectorAll('[data-cv-job]').forEach(el => {
+          const hEl = el as HTMLElement;
+          const idx = Number(hEl.getAttribute('data-cv-job'));
+          if (!Number.isNaN(idx)) {
+            const r = hEl.getBoundingClientRect();
+            if (r.height > 0) jobHeights[idx] = r.height / scale;
+          }
+        });
 
-        if (upperContent && footer) {
-          const upperRect = upperContent.getBoundingClientRect();
-          const hasSeparateFooter = upperContent !== footer;
-          const footerHeight = hasSeparateFooter ? (footer.getBoundingClientRect().height / scale) : 0;
+        const chunks = pageChunksRef.current;
+        const info = pageEls.map((pageEl, i) => {
+          const rect = pageEl.getBoundingClientRect();
+          const scalePage = rect.width / (pageEl.offsetWidth || PAGE_W) || 1;
+          // Desborde real: el contenido de la página excede la altura fija de la hoja
+          const overflowScroll = Math.max(0, pageEl.scrollHeight - pageEl.clientHeight);
+          const cs = window.getComputedStyle(pageEl);
+          const padBottom = parseFloat(cs.paddingBottom) || 0;
+          const innerBottom = (rect.height / scalePage) - padBottom;
 
-          const computedStyle = window.getComputedStyle(page1);
-          const paddingTop = parseFloat(computedStyle.paddingTop) || 0;
-          const paddingBottom = parseFloat(computedStyle.paddingBottom) || 0;
+          const footerEl = pageEl.querySelector('[data-cv-footer]') as HTMLElement | null;
+          let limitTop = innerBottom - 8;
+          if (footerEl) {
+            const fRect = footerEl.getBoundingClientRect();
+            limitTop = Math.min(innerBottom, (fRect.top - rect.top) / scalePage);
+          }
 
-          // Helper to get unstretched content height of any element
-          const getContentHeightOfElement = (elem: HTMLElement): number => {
-            if (!elem) return 0;
+          const listEl = pageEl.querySelector(`[data-cv-list="${i}"]`) as HTMLElement | null;
+          let listBottom = 0;
+          let gap = 0;
+          if (listEl) {
+            const lRect = listEl.getBoundingClientRect();
+            listBottom = (lRect.bottom - rect.top) / scalePage;
+            const ls = window.getComputedStyle(listEl);
+            gap = parseFloat(ls.rowGap || ls.gap || '0') || 0;
+          }
 
-            let childrenToMeasure = Array.from(elem.children) as HTMLElement[];
-
-            // If there is only one child, and it is a wrapper, go inside to measure its content
-            if (childrenToMeasure.length === 1) {
-              const singleChild = childrenToMeasure[0];
-              if (singleChild.children.length > 0) {
-                childrenToMeasure = Array.from(singleChild.children) as HTMLElement[];
-              } else {
-                return (singleChild.getBoundingClientRect().height) / scale;
-              }
+          // Respaldo: fondo real de las viñetas/empleos (solo si no hay scroll overflow)
+          let maxJobBottom = 0;
+          pageEl.querySelectorAll('[data-cv-job]').forEach(j => {
+            const jr = j.getBoundingClientRect();
+            if (jr.height > 0) {
+              const b = (jr.bottom - rect.top) / scalePage;
+              if (b > maxJobBottom) maxJobBottom = b;
             }
+          });
+          const overflowJobs = Math.max(0, maxJobBottom - (innerBottom + 1));
 
-            if (childrenToMeasure.length === 0) {
-              return (elem.getBoundingClientRect().height) / scale;
-            }
-
-            const style = window.getComputedStyle(elem);
-            const pTop = parseFloat(style.paddingTop) || 0;
-            const pBottom = parseFloat(style.paddingBottom) || 0;
-
-            // If the element is a flex column that stretches (uses justify-between / h-full),
-            // sum the heights of its children to find the real unstretched content height.
-            const isFlexCol = style.display === 'flex' && style.flexDirection === 'column';
-            const hasJustifyBetween = style.justifyContent === 'space-between';
-
-            if (isFlexCol && (hasJustifyBetween || elem.classList.contains('justify-between'))) {
-              let sum = 0;
-              childrenToMeasure.forEach(child => {
-                sum += child.getBoundingClientRect().height / scale;
-              });
-
-              const gapVal = parseFloat(style.rowGap || style.gap) || 0;
-              if (gapVal > 0) {
-                sum += gapVal * (childrenToMeasure.length - 1);
-              }
-
-              return sum + pTop + pBottom;
-            }
-
-            const firstChildRect = childrenToMeasure[0].getBoundingClientRect();
-            const lastChildRect = childrenToMeasure[childrenToMeasure.length - 1].getBoundingClientRect();
-
-            return ((lastChildRect.bottom - firstChildRect.top) / scale) + pTop + pBottom;
+          return {
+            overflow: Math.max(overflowScroll, overflowJobs),
+            listBottom,
+            limitTop,
+            gap,
           };
+        });
 
-          // Compute actual unstretched content height of the upper section
-          let realUpperHeight = getContentHeightOfElement(upperContent);
+        const tryMove = (nextChunks: number[][], tag: string): boolean => {
+          const key = JSON.stringify(nextChunks);
+          if (key === JSON.stringify(chunks)) return false;
+          const guard = `${tag}|${key}`;
+          if (lastMoveKeyRef.current === guard) return false;
+          lastMoveKeyRef.current = guard;
+          pageChunksRef.current = nextChunks;
+          setPageChunks(nextChunks);
+          return true;
+        };
 
-          // Let's check if we have a two-column sidebar layout
-          const flexContainer = upperContent.classList.contains('flex')
-            ? upperContent
-            : (upperContent.querySelector('.flex') as HTMLElement | null);
-
-          let isTwoColumn = false;
-          let leftColHeight = 0;
-          let rightColHeight = 0;
-          let flexContainerLimit = targetHeight - footerHeight - paddingTop - paddingBottom;
-          let sidebarOverflowPx = 0;
-          let rightColOverflowPx = 0;
-
-          if (flexContainer && (
-            upperContent.querySelector('[class*="w-[33%"]') ||
-            upperContent.querySelector('[class*="w-[67%"]')
-          )) {
-            const columns = Array.from(flexContainer.children) as HTMLElement[];
-            if (columns.length >= 2) {
-              isTwoColumn = true;
-              leftColHeight = getContentHeightOfElement(columns[0]);
-              rightColHeight = getContentHeightOfElement(columns[1]);
-
-              const upperRectObj = upperContent.getBoundingClientRect();
-              const flexRectObj = flexContainer.getBoundingClientRect();
-              const nonFlexHeight = (upperRectObj.height - flexRectObj.height) / scale;
-
-              flexContainerLimit = targetHeight - footerHeight - paddingTop - paddingBottom - nonFlexHeight;
-
-              // The tallest column defines the unstretched upper height
-              realUpperHeight = nonFlexHeight + Math.max(leftColHeight, rightColHeight);
-
-              sidebarOverflowPx = Math.max(0, Math.round(leftColHeight - flexContainerLimit));
-              rightColOverflowPx = Math.max(0, Math.round(rightColHeight - flexContainerLimit));
-            }
-          }
-
-          // Compute used height using real content height instead of stretched container height
-          const usedHeight = realUpperHeight + footerHeight + paddingTop + paddingBottom;
-
-          const fillPercent = Math.min(150, Math.round((usedHeight / targetHeight) * 100));
-          const overflowPx = Math.max(0, Math.round(usedHeight - targetHeight));
-
-          // Estimación dinámica sumamente precisa utilizando longitud de caracteres y envoltura de texto
-          const nextExperienceIndex = firstPageExperience.length;
-          const nextExperience = experience[nextExperienceIndex];
-          let experienceSpaceNeeded = 120; // Fallback
-          if (nextExperience) {
-            let totalLines = 0;
-            const bullets = nextExperience.bullets || [];
-            bullets.forEach(bullet => {
-              // Estimar número de líneas basado en caracteres (asumiendo ~105 caracteres por línea en A4 estándar con márgenes)
-              const cleanText = bullet.replace(/<[^>]*>/g, ''); // quitar HTML tags si tiene
-              const lines = Math.max(1, Math.ceil(cleanText.length / 105));
-              totalLines += lines;
-            });
-
-            // Altura de línea y de título según escala de fuente
-            let lineHeight = 13.5;
-            let titleHeight = 40;
-            if (fontScale === 'small') {
-              lineHeight = 11;
-              titleHeight = 32;
-            } else if (fontScale === 'large') {
-              lineHeight = 16;
-              titleHeight = 48;
-            }
-
-            let estimatedHeight = titleHeight + (totalLines * lineHeight) + (bullets.length * 4); // 4px de gap entre bullets
-
-            // Ajustar según densidad de espaciado
-            if (spacingDensity === 'compact') estimatedHeight *= 0.8;
-            if (spacingDensity === 'relaxed') estimatedHeight *= 1.2;
-
-            experienceSpaceNeeded = Math.max(60, Math.round(estimatedHeight));
-          }
-
-          const pixelsLeft = targetHeight - usedHeight;
-
-          let hasSpaceForMore = false;
-          if (isTwoColumn) {
-            // In two-column layouts, experiences are on the right column.
-            // If the right column has space, OR if the overall page has space,
-            // we have space for more experiences!
-            const rightColSpaceLeft = flexContainerLimit - rightColHeight;
-            const overallSpaceLeft = targetHeight - usedHeight;
-            hasSpaceForMore = (rightColSpaceLeft > experienceSpaceNeeded || overallSpaceLeft > experienceSpaceNeeded) &&
-              firstPageExperience.length < experience.length;
-          } else {
-            hasSpaceForMore = pixelsLeft > experienceSpaceNeeded && firstPageExperience.length < experience.length;
-          }
-
-          if (onLayoutStatusChange) {
-            onLayoutStatusChange({
-              page1FillPercent: fillPercent,
-              page1OverflowPx: overflowPx,
-              page1HasSpaceForMore: hasSpaceForMore,
-              experiencesCount: experience.length,
-              firstPageCount: firstPageExperience.length,
-              pixelsLeft: Math.round(isTwoColumn ? Math.max(0, flexContainerLimit - rightColHeight) : pixelsLeft),
-              suggestedChange: overflowPx > 5 ? 'reduce' : (hasSpaceForMore ? 'increase' : 'none'),
-              sidebarOverflowPx: isTwoColumn ? sidebarOverflowPx : 0,
-              rightColOverflowPx: isTwoColumn ? rightColOverflowPx : overflowPx,
-              fontScale,
-              spacingDensity
-            });
+        // 1) Desborde en página 1 → el último empleo pasa a la continuación
+        const p1 = info[0];
+        if (p1 && p1.overflow > 1.5) {
+          const c0 = chunks[0] || [];
+          if (c0.length > 0) {
+            const next = chunks.map(c => [...c]);
+            const moved = next[0].pop()!;
+            while (next.length < 2) next.push([]);
+            next[1].unshift(moved);
+            if (tryMove(next, 'p1-out')) return;
           }
         }
+
+        // 2) Desborde en una página de continuación → su último empleo pasa a la siguiente
+        for (let i = 1; i < info.length; i++) {
+          const pg = info[i];
+          const chunk = chunks[i] || [];
+          if (pg.overflow > 1.5 && chunk.length > 1) {
+            noPullPagesRef.current.add(i);
+            const next = chunks.map(c => [...c]);
+            const moved = next[i].pop()!;
+            while (next.length <= i + 1) next.push([]);
+            next[i + 1].unshift(moved);
+            if (tryMove(next, `p${i}-out`)) return;
+          }
+        }
+
+        // 3) Rellenar páginas de continuación con el primer empleo de la siguiente si cabe.
+        // No vaciar la última página (allí van formación/certificaciones/firma en varias plantillas).
+        for (let i = 1; i < chunks.length - 1; i++) {
+          if (noPullPagesRef.current.has(i)) continue;
+          const pg = info[i];
+          if (!pg) continue;
+          const nextChunk = chunks[i + 1] || [];
+          if (nextChunk.length === 0) continue;
+          const isNextLast = i + 1 === chunks.length - 1;
+          if (isNextLast && nextChunk.length <= 1) continue;
+          const jobIdx = nextChunk[0];
+          const jh = jobHeights[jobIdx];
+          if (!jh) continue;
+          const currentLen = (chunks[i] || []).length;
+          const needed = jh + (currentLen > 0 ? pg.gap : 0);
+          const free = pg.limitTop - pg.listBottom;
+          if (pg.overflow <= 1 && free > needed + 28) {
+            const next = chunks.map(c => [...c]);
+            if (!next[i]) next[i] = [];
+            next[i].push(next[i + 1].shift()!);
+            if (tryMove(next, `p${i}-in`)) return;
+          }
+        }
+
+        // Estado para el panel de diseño
+        if (onLayoutStatusChange) {
+          const usedHeight = p1
+            ? Math.min(PAGE_H, Math.max(0, p1.listBottom + Math.max(0, PAGE_H - p1.limitTop)))
+            : 0;
+          const fillPercent = Math.min(100, Math.round((usedHeight / PAGE_H) * 100));
+          const freeSpace = p1 ? Math.max(0, Math.round(p1.limitTop - p1.listBottom)) : 0;
+          const actualFirst = (chunks[0] || []).length;
+          onLayoutStatusChange({
+            page1FillPercent: fillPercent,
+            page1OverflowPx: p1 ? Math.round(p1.overflow) : 0,
+            page1HasSpaceForMore: false,
+            experiencesCount: experience.length,
+            firstPageCount: actualFirst,
+            pixelsLeft: freeSpace,
+            suggestedChange: 'none',
+            sidebarOverflowPx: 0,
+            rightColOverflowPx: p1 ? Math.round(p1.overflow) : 0,
+            fontScale,
+            spacingDensity,
+          });
+        }
       } catch (err) {
-        console.warn('Error measuring layout:', err);
+        console.warn('Error en paginado automático:', err);
       }
     };
 
-    // Run after a short delay to let browser finish layouts
-    const timer = setTimeout(measureLayout, 150);
-
-    // Setup ResizeObserver on the first page
-    const page1 = document.getElementById(`${captureId}-p1`);
-    let resizeObserver: ResizeObserver | null = null;
-    if (page1 && typeof ResizeObserver !== 'undefined') {
-      resizeObserver = new ResizeObserver(() => {
-        measureLayout();
-      });
-      resizeObserver.observe(page1);
-    }
-
+    const timer = window.setTimeout(runMeasure, 140);
+    // El contenedor oculto para window.print() está en display:none en pantalla:
+    // al imprimir directamente con Ctrl+P se mide antes de generar la hoja.
+    const handleBeforePrint = () => runMeasure();
+    window.addEventListener('beforeprint', handleBeforePrint);
     return () => {
+      cancelled = true;
       clearTimeout(timer);
-      if (resizeObserver) resizeObserver.disconnect();
+      window.removeEventListener('beforeprint', handleBeforePrint);
     };
-  }, [cvData, templateType, experiencesOnFirstPage, fontScale, spacingDensity, captureId]);
+  }, [pageChunks, paginationKey, cvData, templateType, experiencesOnFirstPage, fontScale, spacingDensity, captureId]);
+
+  // Distribución efectiva de páginas
+  const contChunks = pageChunks.slice(1);
+  const renderedContChunks: number[][] =
+    templateType === 'custom'
+      ? (contChunks.some(c => c.length > 0) ? contChunks : [])
+      : (contChunks.length > 0 ? contChunks : [[]]);
+  const totalPages = 1 + renderedContChunks.length;
+  const hasContinuationPage = renderedContChunks.length > 0;
+  const firstPageExperience = (pageChunks[0] || []).map(i => experience[i]).filter(Boolean);
+  const jobsForChunk = (chunk: number[]) => (chunk || []).map(i => experience[i]).filter(Boolean);
 
   // ─── 1. TEMPLATE FOTOGRÁFICO ───
   if (templateType === 'fotografico') {
@@ -498,6 +510,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
         <div style={wrapperStyle} className="scale-wrapper">
           <div
             id={`${captureId}-p1`}
+            data-cv-page={0}
             className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
             style={{
               ...pageStyle,
@@ -614,9 +627,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                       Experiencia Profesional
                     </h2>
                     <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '20' }}></div>
-                    <div className="flex flex-col gap-4">
+                    <div data-cv-list={0} className="flex flex-col gap-4">
                       {firstPageExperience.map((job, index) => (
-                        <div key={index} className="avoid-break flex flex-col">
+                        <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                           {(() => {
                             const { dateRange, duration } = parsePeriod(job.period);
                             return (
@@ -655,137 +668,151 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
             </div>
 
             {/* Footer */}
-            <div className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+            <div data-cv-footer className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
               <span>{personalInfo.name} · {personalInfo.title}</span>
-              <span className="font-bold">Página 1 de 2</span>
+              <span className="font-bold">Página 1 de {totalPages}</span>
             </div>
           </div>
         </div>
 
-        {/* PÁGINA 2 FOTOGRÁFICA */}
-        <div style={wrapperStyle} className="scale-wrapper">
-          <div
-            id={`${captureId}-p2`}
-            className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
-            style={{
-              ...pageStyle,
-              padding: '1.2cm 1.4cm',
-              fontFamily: 'Inter, system-ui, sans-serif',
-              backgroundColor: colors.bgPage,
-              color: colors.textDark
-            }}
-          >
-            <div className="flex-grow flex-1 flex flex-col justify-between">
-              {/* Mini-Header for Page 2 */}
-              <div className="border-b pb-1.5 mb-4 flex justify-between items-center text-[8px] font-medium uppercase tracking-wider shrink-0" style={{ borderBottomColor: colors.secondary + '2D', color: colors.textDark }}>
-                <span className="font-bold">{personalInfo.name}</span>
-                <span style={{ color: colors.secondary }}>{personalInfo.title}</span>
-              </div>
+        {/* PÁGINAS DE CONTINUACIÓN FOTOGRÁFICA */}
+        {renderedContChunks.map((chunk, cIdx) => {
+          const pageNumber = cIdx + 2;
+          const isLastCont = cIdx === renderedContChunks.length - 1;
+          const contJobs = jobsForChunk(chunk);
+          const listPageIdx = pageNumber - 1;
+          return (
+            <div key={pageNumber} style={wrapperStyle} className="scale-wrapper">
+              <div
+                id={`${captureId}-p${pageNumber}`}
+                data-cv-page={listPageIdx}
+                className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
+                style={{
+                  ...pageStyle,
+                  padding: '1.2cm 1.4cm',
+                  fontFamily: 'Inter, system-ui, sans-serif',
+                  backgroundColor: colors.bgPage,
+                  color: colors.textDark
+                }}
+              >
+                <div className="flex-grow flex-1 flex flex-col justify-between">
+                  {/* Mini-Header */}
+                  <div className="border-b pb-1.5 mb-4 flex justify-between items-center text-[8px] font-medium uppercase tracking-wider shrink-0" style={{ borderBottomColor: colors.secondary + '2D', color: colors.textDark }}>
+                    <span className="font-bold">{personalInfo.name}</span>
+                    <span style={{ color: colors.secondary }}>{personalInfo.title}</span>
+                  </div>
 
-              <div className="flex gap-5 flex-1">
-                {/* Left Column matching style (33%) with elegant solid primary background container */}
-                <div className="w-[33%] rounded-xl p-3.5 flex flex-col gap-6 transition-all duration-500 shadow-sm text-slate-100" style={{ backgroundColor: colors.primary }}>
-                  {/* Formación Académica */}
-                  <div style={highlightStyle('education')} className="transition-all duration-500 rounded p-1">
-                    <h3 className="text-[10px] font-bold tracking-wider uppercase border-b pb-1 mb-2" style={{ color: '#FFFFFF', borderBottomColor: 'rgba(255,255,255,0.2)' }}>Educación</h3>
-                    <div className="text-[8px] leading-relaxed text-slate-200">
-                      <p className="font-bold leading-normal" style={{ color: colors.accent }}>
-                        {education.degree}
-                      </p>
-                      <p className="opacity-90 mt-0.5 leading-normal text-slate-200">
-                        {education.institution}
-                      </p>
-                      <p className="opacity-70 italic mt-0.5 leading-normal text-slate-300">
-                        {education.status} · {education.period}
-                      </p>
+                  <div className="flex gap-5 flex-1">
+                    {/* Left Column matching style (33%) */}
+                    <div className="w-[33%] rounded-xl p-3.5 flex flex-col gap-6 transition-all duration-500 shadow-sm text-slate-100" style={{ backgroundColor: colors.primary }}>
+                      {isLastCont && (
+                        <>
+                          {/* Formación Académica */}
+                          <div style={highlightStyle('education')} className="transition-all duration-500 rounded p-1">
+                            <h3 className="text-[10px] font-bold tracking-wider uppercase border-b pb-1 mb-2" style={{ color: '#FFFFFF', borderBottomColor: 'rgba(255,255,255,0.2)' }}>Educación</h3>
+                            <div className="text-[8px] leading-relaxed text-slate-200">
+                              <p className="font-bold leading-normal" style={{ color: colors.accent }}>
+                                {education.degree}
+                              </p>
+                              <p className="opacity-90 mt-0.5 leading-normal text-slate-200">
+                                {education.institution}
+                              </p>
+                              <p className="opacity-70 italic mt-0.5 leading-normal text-slate-300">
+                                {education.status} · {education.period}
+                              </p>
+                            </div>
+                          </div>
+
+                          {/* Resto de Certificaciones */}
+                          {certifications.length > 3 && (
+                            <div style={highlightStyle('certifications')} className="transition-all duration-500 rounded p-1">
+                              <h3 className="text-[10px] font-bold tracking-wider uppercase border-b pb-1 mb-2" style={{ color: '#FFFFFF', borderBottomColor: 'rgba(255,255,255,0.2)' }}>Más Certificaciones</h3>
+                              <div className="flex flex-col gap-1.5">
+                                {certifications.slice(3).map((cert, index) => (
+                                  <div key={index} className="text-[8px] leading-[11.5px] font-normal flex items-start gap-1 text-slate-200">
+                                    <span className="shrink-0" style={{ color: colors.accent }}>•</span>
+                                    <span className="flex-1">{cert}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    {/* Right Column matching style (67%) */}
+                    <div className="w-[67%] flex flex-col gap-5">
+                      {contJobs.length > 0 && (
+                        <div style={highlightStyle('experience')} className="transition-all duration-500 rounded p-1.5">
+                          <h2 className="text-[10.5px] font-bold tracking-wider uppercase" style={{ color: colors.secondary }}>
+                            Experiencia Profesional (Continuación)
+                          </h2>
+                          <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '20' }}></div>
+                          <div data-cv-list={listPageIdx} className={`flex flex-col ${contJobs.length >= 4 ? 'gap-2.5' : 'gap-4'}`}>
+                            {contJobs.map((job, index) => (
+                              <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
+                                {(() => {
+                                  const { dateRange, duration } = parsePeriod(job.period);
+                                  return (
+                                    <div className="flex flex-col text-left w-full pb-0.5">
+                                      <h3 className="text-[9.5px] font-bold leading-snug" style={{ color: colors.primary }}>
+                                        {job.role}
+                                      </h3>
+                                      <div className="text-[8.5px] font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: colors.textDark }}>
+                                        <span>{dateRange}</span>
+                                        {duration && (
+                                          <span className="text-[7.5px] not-italic font-medium opacity-70">
+                                            ({duration})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+                                <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
+                                  {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
+                                </div>
+                                <div className="mt-1 flex flex-col gap-1 text-left">
+                                  {job.bullets.map((bullet, bIndex) => (
+                                    <div key={bIndex} className="flex items-start text-[8.5px] leading-[12.5px] gap-1.5" style={{ color: colors.textDark }}>
+                                      <span className="text-[10px] leading-none mt-0.5 shrink-0" style={{ color: colors.accent }}>•</span>
+                                      <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
 
-                  {/* Rest of Certifications */}
-                  {certifications.length > 3 && (
-                    <div style={highlightStyle('certifications')} className="transition-all duration-500 rounded p-1">
-                      <h3 className="text-[10px] font-bold tracking-wider uppercase border-b pb-1 mb-2" style={{ color: '#FFFFFF', borderBottomColor: 'rgba(255,255,255,0.2)' }}>Más Certificaciones</h3>
-                      <div className="flex flex-col gap-1.5">
-                        {certifications.slice(3).map((cert, index) => (
-                          <div key={index} className="text-[8px] leading-[11.5px] font-normal flex items-start gap-1 text-slate-200">
-                            <span className="shrink-0" style={{ color: colors.accent }}>•</span>
-                            <span className="flex-1">{cert}</span>
-                          </div>
-                        ))}
-                      </div>
+                  {/* Firma en la última página */}
+                  {isLastCont && (
+                    <div data-cv-reserve className="mt-6 avoid-break flex flex-col items-center border-t pt-4 shrink-0" style={{ borderTopColor: colors.secondary + '20' }}>
+                      <p className="text-[9.5px] font-extrabold leading-normal text-center" style={{ color: colors.primary }}>
+                        {personalInfo.name}
+                      </p>
+                      <p className="text-[8.5px] font-bold leading-normal text-center mt-0.5 uppercase tracking-wide" style={{ color: colors.secondary }}>
+                        {personalInfo.title}
+                      </p>
+                      <p className="text-[7.5px] leading-normal text-center mt-0.5 font-normal opacity-85" style={{ color: colors.textDark }}>
+                        {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{headerModality ? ` (${headerModality})` : ''}
+                      </p>
                     </div>
                   )}
                 </div>
 
-                {/* Right Column matching style (67%) */}
-                <div className="w-[67%] flex flex-col gap-5">
-                  {/* Experiencia (Page 2) */}
-                  {secondPageExperience.length > 0 && (
-                    <div style={highlightStyle('experience')} className="transition-all duration-500 rounded p-1.5">
-                      <h2 className="text-[10.5px] font-bold tracking-wider uppercase" style={{ color: colors.secondary }}>
-                        Experiencia Profesional (Continuación)
-                      </h2>
-                      <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '20' }}></div>
-                      <div className={`flex flex-col ${secondPageExperience.length >= 4 ? 'gap-2.5' : 'gap-4'}`}>
-                        {secondPageExperience.map((job, index) => (
-                          <div key={index} className="avoid-break flex flex-col">
-                            {(() => {
-                              const { dateRange, duration } = parsePeriod(job.period);
-                              return (
-                                <div className="flex flex-col text-left w-full pb-0.5">
-                                  <h3 className="text-[9.5px] font-bold leading-snug" style={{ color: colors.primary }}>
-                                    {job.role}
-                                  </h3>
-                                  <div className="text-[8.5px] font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: colors.textDark }}>
-                                    <span>{dateRange}</span>
-                                    {duration && (
-                                      <span className="text-[7.5px] not-italic font-medium opacity-70">
-                                        ({duration})
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-                            <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
-                              {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
-                            </div>
-                            <div className="mt-1 flex flex-col gap-1 text-left">
-                              {job.bullets.map((bullet, bIndex) => (
-                                <div key={bIndex} className="flex items-start text-[8.5px] leading-[12.5px] gap-1.5" style={{ color: colors.textDark }}>
-                                  <span className="text-[10px] leading-none mt-0.5 shrink-0" style={{ color: colors.accent }}>•</span>
-                                  <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  )}
+                <div data-cv-footer className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                  <span>{personalInfo.name}</span>
+                  <span className="font-bold">Página {pageNumber} de {totalPages}</span>
                 </div>
               </div>
-
-              {/* Signature/Firma section */}
-              <div className="mt-6 avoid-break flex flex-col items-center border-t pt-4 shrink-0" style={{ borderTopColor: colors.secondary + '20' }}>
-                <p className="text-[9.5px] font-extrabold leading-normal text-center" style={{ color: colors.primary }}>
-                  {personalInfo.name}
-                </p>
-                <p className="text-[8.5px] font-bold leading-normal text-center mt-0.5 uppercase tracking-wide" style={{ color: colors.secondary }}>
-                  {personalInfo.title}
-                </p>
-                <p className="text-[7.5px] leading-normal text-center mt-0.5 font-normal opacity-85" style={{ color: colors.textDark }}>
-                  {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{headerModality ? ` (${headerModality})` : ''}
-                </p>
-              </div>
             </div>
-
-            <div className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
-              <span>{personalInfo.name}</span>
-              <span className="font-bold">Página 2 de 2</span>
-            </div>
-          </div>
-        </div>
+          );
+        })}
 
       </div>
     );
@@ -805,6 +832,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
         <div style={wrapperStyle} className="scale-wrapper">
           <div
             id={`${captureId}-p1`}
+            data-cv-page={0}
             className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
             style={{
               ...pageStyle,
@@ -930,9 +958,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                       Experiencia Profesional
                     </h2>
                     <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '20' }}></div>
-                    <div className="flex flex-col gap-4">
+                    <div data-cv-list={0} className="flex flex-col gap-4">
                       {firstPageExperience.map((job, index) => (
-                        <div key={index} className="avoid-break flex flex-col">
+                        <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                           {(() => {
                             const { dateRange, duration } = parsePeriod(job.period);
                             return (
@@ -971,122 +999,132 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
             </div>
 
             {/* Footer */}
-            <div className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+            <div data-cv-footer className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
               <span>{personalInfo.name} · {personalInfo.title}</span>
-              <span className="font-bold">Página 1 de 2</span>
+              <span className="font-bold">Página 1 de {totalPages}</span>
             </div>
           </div>
         </div>
 
-        {/* PÁGINA 2 EJECUTIVO */}
-        <div style={wrapperStyle} className="scale-wrapper">
-          <div
-            id={`${captureId}-p2`}
-            className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
-            style={{
-              ...pageStyle,
-              padding: '1.2cm 1.4cm',
-              fontFamily: 'Inter, system-ui, sans-serif',
-              backgroundColor: colors.bgPage,
-              color: colors.textDark
-            }}
-          >
-            <div>
-              {/* Mini-Header for Page 2 */}
-              <div className="border-b pb-1.5 mb-4 flex justify-between items-center text-[8px] font-medium uppercase tracking-wider shrink-0" style={{ borderBottomColor: colors.secondary + '60', color: colors.textDark }}>
-                <span className="font-bold">{personalInfo.name}</span>
-                <span style={{ color: colors.secondary }}>{personalInfo.title}</span>
-              </div>
+        {/* PÁGINAS DE CONTINUACIÓN EJECUTIVO */}
+        {renderedContChunks.map((chunk, cIdx) => {
+          const pageNumber = cIdx + 2;
+          const isLastCont = cIdx === renderedContChunks.length - 1;
+          const contJobs = jobsForChunk(chunk);
+          const listPageIdx = pageNumber - 1;
+          return (
+            <div key={pageNumber} style={wrapperStyle} className="scale-wrapper">
+              <div
+                id={`${captureId}-p${pageNumber}`}
+                data-cv-page={listPageIdx}
+                className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
+                style={{
+                  ...pageStyle,
+                  padding: '1.2cm 1.4cm',
+                  fontFamily: 'Inter, system-ui, sans-serif',
+                  backgroundColor: colors.bgPage,
+                  color: colors.textDark
+                }}
+              >
+                <div>
+                  {/* Mini-Header */}
+                  <div className="border-b pb-1.5 mb-4 flex justify-between items-center text-[8px] font-medium uppercase tracking-wider shrink-0" style={{ borderBottomColor: colors.secondary + '60', color: colors.textDark }}>
+                    <span className="font-bold">{personalInfo.name}</span>
+                    <span style={{ color: colors.secondary }}>{personalInfo.title}</span>
+                  </div>
 
-              <div className="flex gap-5">
-                {/* Left Column matching style (33%) with elegant solid primary background container */}
-                <div className="w-[33%] rounded-xl p-3.5 flex flex-col gap-5 transition-all duration-500 shadow-sm text-slate-100" style={{ backgroundColor: colors.primary }}>
-                  {/* Certificaciones */}
-                  <div style={highlightStyle('certifications')} className="transition-all duration-500 rounded p-1">
-                    <h3 className="text-[10px] font-extrabold tracking-wider uppercase border-b pb-1 mb-2" style={{ color: '#FFFFFF', borderBottomColor: 'rgba(255,255,255,0.2)' }}>Certificaciones</h3>
-                    <div className="flex flex-col gap-1.5">
-                      {certifications.map((cert, index) => (
-                        <div key={index} className="text-[8px] leading-[11.5px] font-normal flex items-start gap-1 text-slate-200">
-                          <span className="shrink-0" style={{ color: colors.accent }}>•</span>
-                          <span className="flex-1">{cert}</span>
+                  <div className="flex gap-5">
+                    {/* Left Column (33%) */}
+                    <div className="w-[33%] rounded-xl p-3.5 flex flex-col gap-5 transition-all duration-500 shadow-sm text-slate-100" style={{ backgroundColor: colors.primary }}>
+                      {isLastCont && (
+                        <div style={highlightStyle('certifications')} className="transition-all duration-500 rounded p-1">
+                          <h3 className="text-[10px] font-extrabold tracking-wider uppercase border-b pb-1 mb-2" style={{ color: '#FFFFFF', borderBottomColor: 'rgba(255,255,255,0.2)' }}>Certificaciones</h3>
+                          <div className="flex flex-col gap-1.5">
+                            {certifications.map((cert, index) => (
+                              <div key={index} className="text-[8px] leading-[11.5px] font-normal flex items-start gap-1 text-slate-200">
+                                <span className="shrink-0" style={{ color: colors.accent }}>•</span>
+                                <span className="flex-1">{cert}</span>
+                              </div>
+                            ))}
+                          </div>
                         </div>
-                      ))}
+                      )}
+                    </div>
+
+                    {/* Right Column (67%) */}
+                    <div className="w-[67%] flex flex-col gap-5">
+                      {contJobs.length > 0 && (
+                        <div style={highlightStyle('experience')} className="transition-all duration-500 rounded p-1.5">
+                          <h2 className="text-[10.5px] font-extrabold tracking-wider uppercase" style={{ color: colors.secondary }}>
+                            Experiencia Profesional (Continuación)
+                          </h2>
+                          <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '20' }}></div>
+                          <div data-cv-list={listPageIdx} className={`flex flex-col ${contJobs.length >= 4 ? 'gap-2.5' : 'gap-4'}`}>
+                            {contJobs.map((job, index) => (
+                              <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
+                                {(() => {
+                                  const { dateRange, duration } = parsePeriod(job.period);
+                                  return (
+                                    <div className="flex flex-col text-left w-full pb-0.5">
+                                      <h3 className="text-[9.5px] font-bold leading-snug" style={{ color: colors.primary }}>
+                                        {job.role}
+                                      </h3>
+                                      <div className="text-[8.5px] font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: colors.textDark }}>
+                                        <span>{dateRange}</span>
+                                        {duration && (
+                                          <span className="text-[7.5px] not-italic font-medium opacity-70">
+                                            ({duration})
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  );
+                                })()}
+                                <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
+                                  {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
+                                </div>
+                                <div className="mt-1 flex flex-col gap-1 text-left">
+                                  {job.bullets.map((bullet, bIndex) => (
+                                    <div key={bIndex} className="flex items-start text-[8.5px] leading-[12.5px] gap-1.5" style={{ color: colors.textDark }}>
+                                      <span className="text-[10px] leading-none mt-0.5 shrink-0" style={{ color: colors.accent }}>•</span>
+                                      <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
 
-                {/* Right Column matching style (67%) */}
-                <div className="w-[67%] flex flex-col gap-5">
-                  {/* Experiencia Continuación */}
-                  {secondPageExperience.length > 0 && (
-                    <div style={highlightStyle('experience')} className="transition-all duration-500 rounded p-1.5">
-                      <h2 className="text-[10.5px] font-extrabold tracking-wider uppercase" style={{ color: colors.secondary }}>
-                        Experiencia Profesional (Continuación)
-                      </h2>
-                      <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '20' }}></div>
-                      <div className={`flex flex-col ${secondPageExperience.length >= 4 ? 'gap-2.5' : 'gap-4'}`}>
-                        {secondPageExperience.map((job, index) => (
-                          <div key={index} className="avoid-break flex flex-col">
-                            {(() => {
-                              const { dateRange, duration } = parsePeriod(job.period);
-                              return (
-                                <div className="flex flex-col text-left w-full pb-0.5">
-                                  <h3 className="text-[9.5px] font-bold leading-snug" style={{ color: colors.primary }}>
-                                    {job.role}
-                                  </h3>
-                                  <div className="text-[8.5px] font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: colors.textDark }}>
-                                    <span>{dateRange}</span>
-                                    {duration && (
-                                      <span className="text-[7.5px] not-italic font-medium opacity-70">
-                                        ({duration})
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              );
-                            })()}
-                            <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
-                              {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
-                            </div>
-                            <div className="mt-1 flex flex-col gap-1 text-left">
-                              {job.bullets.map((bullet, bIndex) => (
-                                <div key={bIndex} className="flex items-start text-[8.5px] leading-[12.5px] gap-1.5" style={{ color: colors.textDark }}>
-                                  <span className="text-[10px] leading-none mt-0.5 shrink-0" style={{ color: colors.accent }}>•</span>
-                                  <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                <div data-cv-footer={isLastCont ? true : undefined}>
+                  {isLastCont && (
+                    <div className="mt-6 avoid-break flex flex-col items-center border-t pt-4" style={{ borderTopColor: colors.secondary + '20' }}>
+                      <div className="h-[0.5px] w-48 mb-2" style={{ backgroundColor: colors.secondary + '66' }}></div>
+                      <p className="text-[9.5px] font-extrabold leading-normal text-center" style={{ color: colors.primary }}>
+                        {personalInfo.name}
+                      </p>
+                      <p className="text-[8.5px] font-bold leading-normal text-center mt-0.5 uppercase tracking-wide" style={{ color: colors.secondary }}>
+                        {personalInfo.title}
+                      </p>
+                      <p className="text-[7.5px] leading-normal text-center mt-0.5 font-normal opacity-80" style={{ color: colors.textDark }}>
+                        {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{headerModality ? ` (${headerModality})` : ''}
+                      </p>
                     </div>
                   )}
+
+                  <div data-cv-footer={!isLastCont ? true : undefined} className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                    <span>{personalInfo.name}</span>
+                    <span className="font-bold">Página {pageNumber} de {totalPages}</span>
+                  </div>
                 </div>
               </div>
             </div>
-
-            <div>
-              {/* Signature Section */}
-              <div className="mt-6 avoid-break flex flex-col items-center border-t pt-4" style={{ borderTopColor: colors.secondary + '20' }}>
-                <div className="h-[0.5px] w-48 mb-2" style={{ backgroundColor: colors.secondary + '66' }}></div>
-                <p className="text-[9.5px] font-extrabold leading-normal text-center" style={{ color: colors.primary }}>
-                  {personalInfo.name}
-                </p>
-                <p className="text-[8.5px] font-bold leading-normal text-center mt-0.5 uppercase tracking-wide" style={{ color: colors.secondary }}>
-                  {personalInfo.title}
-                </p>
-                <p className="text-[7.5px] leading-normal text-center mt-0.5 font-normal opacity-80" style={{ color: colors.textDark }}>
-                  {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{headerModality ? ` (${headerModality})` : ''}
-                </p>
-              </div>
-
-              <div className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
-                <span>{personalInfo.name}</span>
-                <span className="font-bold">Página 2 de 2</span>
-              </div>
-            </div>
-          </div>
-        </div>
+          );
+        })}
 
       </div>
     );
@@ -1106,6 +1144,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
         <div style={wrapperStyle} className="scale-wrapper">
           <div
             id={`${captureId}-p1`}
+            data-cv-page={0}
             className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
             style={{
               ...pageStyle,
@@ -1191,9 +1230,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                 <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
                   Experiencia
                 </div>
-                <div className="flex-1 flex flex-col gap-4">
+                <div data-cv-list={0} className="flex-1 flex flex-col gap-4">
                   {firstPageExperience.map((job, index) => (
-                    <div key={index} className="avoid-break flex flex-col">
+                    <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                       {(() => {
                         const { dateRange, duration } = parsePeriod(job.period);
                         return (
@@ -1230,134 +1269,148 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
             </div>
 
             {/* Footer */}
-            <div className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+            <div data-cv-footer className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
               <span>{personalInfo.name} · {personalInfo.title}</span>
-              <span className="font-bold">Página 1 de 2</span>
+              <span className="font-bold">Página 1 de {totalPages}</span>
             </div>
           </div>
         </div>
 
-        {/* PÁGINA 2 MINIMALISTA */}
-        <div style={wrapperStyle} className="scale-wrapper">
-          <div
-            id={`${captureId}-p2`}
-            className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
-            style={{
-              ...pageStyle,
-              padding: '1.2cm 1.4cm',
-              fontFamily: 'Inter, system-ui, sans-serif',
-              backgroundColor: colors.bgPage,
-              color: colors.textDark
-            }}
-          >
-            <div>
-              {/* Mini-Header for Page 2 */}
-              <div className="border-b pb-1.5 mb-4 flex justify-between items-center text-[8px] font-medium uppercase tracking-wider shrink-0" style={{ borderBottomColor: colors.secondary + '2D', color: colors.textDark }}>
-                <span className="font-bold">{personalInfo.name}</span>
-                <span style={{ color: colors.secondary }}>{personalInfo.title}</span>
-              </div>
-
-              {/* Asymmetrical Row: EXPERIENCIA CONT. */}
-              {secondPageExperience.length > 0 && (
-                <div style={highlightStyle('experience')} className="flex gap-6 transition-all duration-500 rounded p-1">
-                  <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
-                    Experiencia (Cont.)
+        {/* PÁGINAS DE CONTINUACIÓN MINIMALISTA */}
+        {renderedContChunks.map((chunk, cIdx) => {
+          const pageNumber = cIdx + 2;
+          const isLastCont = cIdx === renderedContChunks.length - 1;
+          const contJobs = jobsForChunk(chunk);
+          const listPageIdx = pageNumber - 1;
+          return (
+            <div key={pageNumber} style={wrapperStyle} className="scale-wrapper">
+              <div
+                id={`${captureId}-p${pageNumber}`}
+                data-cv-page={listPageIdx}
+                className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
+                style={{
+                  ...pageStyle,
+                  padding: '1.2cm 1.4cm',
+                  fontFamily: 'Inter, system-ui, sans-serif',
+                  backgroundColor: colors.bgPage,
+                  color: colors.textDark
+                }}
+              >
+                <div>
+                  {/* Mini-Header */}
+                  <div className="border-b pb-1.5 mb-4 flex justify-between items-center text-[8px] font-medium uppercase tracking-wider shrink-0" style={{ borderBottomColor: colors.secondary + '2D', color: colors.textDark }}>
+                    <span className="font-bold">{personalInfo.name}</span>
+                    <span style={{ color: colors.secondary }}>{personalInfo.title}</span>
                   </div>
-                  <div className={`flex-1 flex flex-col ${secondPageExperience.length >= 4 ? 'gap-2.5' : 'gap-4'}`}>
-                    {secondPageExperience.map((job, index) => (
-                      <div key={index} className="avoid-break flex flex-col">
-                        {(() => {
-                          const { dateRange, duration } = parsePeriod(job.period);
-                          return (
-                            <div className="flex flex-col text-left w-full pb-0.5">
-                              <h3 className="text-[9.5px] font-bold leading-snug" style={{ color: colors.primary }}>
-                                {job.role}
-                              </h3>
-                              <div className="text-[8.5px] font-semibold opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: colors.textDark }}>
-                                <span>{dateRange}</span>
-                                {duration && (
-                                  <span className="text-[7.5px] font-medium opacity-70">
-                                    ({duration})
-                                  </span>
-                                )}
-                              </div>
+
+                  {/* Experiencia continuación */}
+                  {contJobs.length > 0 && (
+                    <div style={highlightStyle('experience')} className="flex gap-6 transition-all duration-500 rounded p-1">
+                      <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
+                        Experiencia (Cont.)
+                      </div>
+                      <div data-cv-list={listPageIdx} className={`flex-1 flex flex-col ${contJobs.length >= 4 ? 'gap-2.5' : 'gap-4'}`}>
+                        {contJobs.map((job, index) => (
+                          <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
+                            {(() => {
+                              const { dateRange, duration } = parsePeriod(job.period);
+                              return (
+                                <div className="flex flex-col text-left w-full pb-0.5">
+                                  <h3 className="text-[9.5px] font-bold leading-snug" style={{ color: colors.primary }}>
+                                    {job.role}
+                                  </h3>
+                                  <div className="text-[8.5px] font-semibold opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap" style={{ color: colors.textDark }}>
+                                    <span>{dateRange}</span>
+                                    {duration && (
+                                      <span className="text-[7.5px] font-medium opacity-70">
+                                        ({duration})
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                            <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
+                              {job.company} · <span className="font-normal opacity-50" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
                             </div>
-                          );
-                        })()}
-                        <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
-                          {job.company} · <span className="font-normal opacity-50" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
+                            <div className="mt-1 flex flex-col gap-1 text-left">
+                              {job.bullets.map((bullet, bIndex) => (
+                                <div key={bIndex} className="flex items-start text-[8.5px] leading-[12.5px] gap-1.5" style={{ color: colors.textDark }}>
+                                  <span className="text-[10px] leading-none mt-0.5 shrink-0" style={{ color: colors.accent }}>•</span>
+                                  <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {isLastCont && (
+                    <>
+                      {contJobs.length > 0 && <div className="h-[1px] my-4" style={{ backgroundColor: colors.secondary + '2D' }}></div>}
+
+                      {/* Educación */}
+                      <div style={highlightStyle('education')} className="flex gap-6 transition-all duration-500 rounded p-1">
+                        <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
+                          Educación
                         </div>
-                        <div className="mt-1 flex flex-col gap-1 text-left">
-                          {job.bullets.map((bullet, bIndex) => (
-                            <div key={bIndex} className="flex items-start text-[8.5px] leading-[12.5px] gap-1.5" style={{ color: colors.textDark }}>
-                              <span className="text-[10px] leading-none mt-0.5 shrink-0" style={{ color: colors.accent }}>•</span>
-                              <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                        <div className="flex-1 text-[9px] leading-relaxed" style={{ color: colors.textDark }}>
+                          <p className="font-bold leading-normal" style={{ color: colors.primary }}>
+                            {education.degree}
+                          </p>
+                          <p className="opacity-80 mt-0.5 leading-normal">
+                            {education.institution}
+                          </p>
+                          <p className="opacity-60 italic mt-0.5 leading-normal">
+                            {education.status} · {education.period}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="h-[1px] my-4" style={{ backgroundColor: colors.secondary + '2D' }}></div>
+
+                      {/* Certificaciones */}
+                      <div style={highlightStyle('certifications')} className="flex gap-6 transition-all duration-500 rounded p-1">
+                        <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
+                          Certificaciones
+                        </div>
+                        <div className="flex-1 flex flex-col gap-1.5">
+                          {certifications.map((cert, index) => (
+                            <div key={index} className="text-[8.5px] leading-[11.5px] font-normal flex items-start gap-1" style={{ color: colors.textDark }}>
+                              <span className="shrink-0" style={{ color: colors.accent }}>•</span>
+                              <span className="flex-1">{cert}</span>
                             </div>
                           ))}
                         </div>
                       </div>
-                    ))}
+                    </>
+                  )}
+                </div>
+
+                <div data-cv-footer={isLastCont ? true : undefined}>
+                  {isLastCont && (
+                    <div className="mt-6 avoid-break flex flex-col items-center border-t pt-4" style={{ borderTopColor: colors.secondary + '20' }}>
+                      <div className="h-[0.5px] w-48 mb-2" style={{ backgroundColor: colors.primary + '50' }}></div>
+                      <p className="text-[9.5px] font-extrabold leading-normal text-center" style={{ color: colors.primary }}>
+                        {personalInfo.name}
+                      </p>
+                      <p className="text-[8px] leading-normal text-center mt-0.5 font-normal opacity-80" style={{ color: colors.textDark }}>
+                        {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}
+                      </p>
+                    </div>
+                  )}
+
+                  <div data-cv-footer={!isLastCont ? true : undefined} className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                    <span>{personalInfo.name}</span>
+                    <span className="font-bold">Página {pageNumber} de {totalPages}</span>
                   </div>
                 </div>
-              )}
-
-              {secondPageExperience.length > 0 && <div className="h-[1px] my-4" style={{ backgroundColor: colors.secondary + '2D' }}></div>}
-
-              {/* Asymmetrical Row: EDUCACIÓN */}
-              <div style={highlightStyle('education')} className="flex gap-6 transition-all duration-500 rounded p-1">
-                <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
-                  Educación
-                </div>
-                <div className="flex-1 text-[9px] leading-relaxed" style={{ color: colors.textDark }}>
-                  <p className="font-bold leading-normal" style={{ color: colors.primary }}>
-                    {education.degree}
-                  </p>
-                  <p className="opacity-80 mt-0.5 leading-normal">
-                    {education.institution}
-                  </p>
-                  <p className="opacity-60 italic mt-0.5 leading-normal">
-                    {education.status} · {education.period}
-                  </p>
-                </div>
-              </div>
-
-              <div className="h-[1px] my-4" style={{ backgroundColor: colors.secondary + '2D' }}></div>
-
-              {/* Asymmetrical Row: CERTIFICACIONES */}
-              <div style={highlightStyle('certifications')} className="flex gap-6 transition-all duration-500 rounded p-1">
-                <div className="w-[3.2cm] shrink-0 font-extrabold text-[10px] uppercase tracking-wider mt-0.5" style={{ color: colors.primary }}>
-                  Certificaciones
-                </div>
-                <div className="flex-1 flex flex-col gap-1.5">
-                  {certifications.map((cert, index) => (
-                    <div key={index} className="text-[8.5px] leading-[11.5px] font-normal flex items-start gap-1" style={{ color: colors.textDark }}>
-                      <span className="shrink-0" style={{ color: colors.accent }}>•</span>
-                      <span className="flex-1">{cert}</span>
-                    </div>
-                  ))}
-                </div>
               </div>
             </div>
-
-            <div>
-              {/* Signature Section */}
-              <div className="mt-6 avoid-break flex flex-col items-center border-t pt-4" style={{ borderTopColor: colors.secondary + '20' }}>
-                <div className="h-[0.5px] w-48 mb-2" style={{ backgroundColor: colors.primary + '50' }}></div>
-                <p className="text-[9.5px] font-extrabold leading-normal text-center" style={{ color: colors.primary }}>
-                  {personalInfo.name}
-                </p>
-                <p className="text-[8px] leading-normal text-center mt-0.5 font-normal opacity-80" style={{ color: colors.textDark }}>
-                  {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}
-                </p>
-              </div>
-
-              <div className="mt-4 flex justify-between items-center text-[7.5px] border-t pt-2 shrink-0" style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
-                <span>{personalInfo.name}</span>
-                <span className="font-bold">Página 2 de 2</span>
-              </div>
-            </div>
-          </div>
-        </div>
+          );
+        })}
 
       </div>
     );
@@ -1393,6 +1446,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
         <div style={wrapperStyle} className="scale-wrapper">
           <div
             id={`${captureId}-p1`}
+            data-cv-page={0}
             className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
             style={{
               ...pageStyle,
@@ -1404,7 +1458,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
           >
             {isSidebar ? (
               /* Layout de Barra Lateral para CV Subido con 2 columnas */
-              <div className={`flex ${isSidebarRight ? 'flex-row-reverse' : 'flex-row'} h-full min-h-[297mm]`}>
+              <div className={`flex ${isSidebarRight ? 'flex-row-reverse' : 'flex-row'} h-full`}>
                 {/* Sidebar Column */}
                 <div
                   className="w-[33%] p-6 flex flex-col justify-between shrink-0"
@@ -1476,7 +1530,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                     </div>
 
                     {/* If 1-page CV (no second page experiences), render Education and Certifications here at the bottom of Page 1 Sidebar */}
-                    {secondPageExperience.length === 0 && (
+                    {!hasContinuationPage && (
                       <>
                         {/* Educación */}
                         <div style={standardHighlightStyle('education')} className="flex flex-col gap-2 p-1 rounded">
@@ -1516,9 +1570,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                     )}
                   </div>
 
-                  <div className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                  <div data-cv-footer className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
                     <span>{personalInfo.name}</span>
-                    <span className="font-bold">{secondPageExperience.length > 0 ? "Pág. 1/2" : "Pág. 1/1"}</span>
+                    <span className="font-bold">{hasContinuationPage ? `Pág. 1/${totalPages}` : "Pág. 1/1"}</span>
                   </div>
                 </div>
 
@@ -1542,9 +1596,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                         Experiencia Laboral
                       </h2>
                       {hasDividers && <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                      <div className={`flex flex-col ${d.itemGap}`}>
+                      <div data-cv-list={0} className={`flex flex-col ${d.itemGap}`}>
                         {firstPageExperience.map((job, index) => (
-                          <div key={index} className="avoid-break flex flex-col">
+                          <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                             {(() => {
                               const { dateRange, duration } = parsePeriod(job.period);
                               return (
@@ -1692,9 +1746,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                       Experiencia Laboral
                     </h2>
                     {hasDividers && <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                    <div className={`flex flex-col ${d.itemGap}`}>
+                    <div data-cv-list={0} className={`flex flex-col ${d.itemGap}`}>
                       {firstPageExperience.map((job, index) => (
-                        <div key={index} className="avoid-break flex flex-col">
+                        <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                           {(() => {
                             const { dateRange, duration } = parsePeriod(job.period);
                             return (
@@ -1730,7 +1784,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                   </div>
 
                   {/* If 1-page CV (no second page experiences), render Education and Certifications here at the bottom of Page 1 */}
-                  {secondPageExperience.length === 0 && !isSidebar && (
+                  {!hasContinuationPage && !isSidebar && (
                     <div className="flex flex-col gap-4 mt-2">
                       {/* Formación Académica */}
                       <div style={standardHighlightStyle('education')} className="transition-all duration-500 p-1 rounded text-left">
@@ -1770,98 +1824,175 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
             )}
 
             {!isSidebar && (
-              <div className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+              <div data-cv-footer className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
                 <span>{personalInfo.name}</span>
-                <span className="font-bold">{secondPageExperience.length > 0 ? "Página 1 de 2" : "Página 1 de 1"}</span>
+                <span className="font-bold">{hasContinuationPage ? `Página 1 de ${totalPages}` : "Página 1 de 1"}</span>
               </div>
             )}
           </div>
         </div>
 
-        {/* PÁGINA 2 CUSTOM / ORIGINAL */}
-        {secondPageExperience.length > 0 && (
-          <div style={wrapperStyle} className="scale-wrapper">
-            <div
-              id={`${captureId}-p2`}
-              className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
-              style={{
-                ...pageStyle,
-                padding: isSidebar ? 0 : d.padding,
-                fontFamily: customFontFamily,
-                backgroundColor: colors.bgPage,
-                color: colors.textDark
-              }}
-            >
-              {isSidebar ? (
-                /* Layout de Barra Lateral - Página 2 */
-                <div className={`flex ${isSidebarRight ? 'flex-row-reverse' : 'flex-row'} h-full min-h-[297mm]`}>
-                  {/* Sidebar Column Page 2 */}
-                  <div
-                    className="w-[33%] p-6 flex flex-col justify-between shrink-0"
-                    style={{ backgroundColor: colors.primary + '0D', borderRight: isSidebarRight ? 'none' : `1px solid ${colors.secondary}25`, borderLeft: isSidebarRight ? `1px solid ${colors.secondary}25` : 'none' }}
-                  >
-                    <div className="flex flex-col gap-6">
-                      {/* Educación */}
-                      <div style={standardHighlightStyle('education')} className="flex flex-col gap-2 p-1 rounded">
-                        <h3 className={`font-bold tracking-wide uppercase ${f.meta}`} style={{ color: colors.primary }}>
-                          Educación
-                        </h3>
-                        {hasDividers && <div className="h-[1px] w-full" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                        <div className={`${f.meta}`}>
-                          <p className="font-bold" style={{ color: colors.primary }}>
-                            {education.degree}
-                          </p>
-                          <p className="opacity-80 mt-0.5">
-                            {education.institution}
-                          </p>
-                          <p className="opacity-70 text-[9px] mt-0.5">
-                            {education.status} · {education.period}
-                          </p>
-                        </div>
+        {/* PÁGINAS 2+ CUSTOM / ORIGINAL */}
+        {renderedContChunks.map((chunk, cIdx) => {
+          const pageNumber = cIdx + 2;
+          const isLastCont = cIdx === renderedContChunks.length - 1;
+          const contJobs = jobsForChunk(chunk);
+          const listPageIdx = pageNumber - 1;
+          return (
+            <div key={pageNumber} style={wrapperStyle} className="scale-wrapper">
+              <div
+                id={`${captureId}-p${pageNumber}`}
+                data-cv-page={listPageIdx}
+                className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
+                style={{
+                  ...pageStyle,
+                  padding: isSidebar ? 0 : d.padding,
+                  fontFamily: customFontFamily,
+                  backgroundColor: colors.bgPage,
+                  color: colors.textDark
+                }}
+              >
+                {isSidebar ? (
+                  /* Layout de Barra Lateral - Página de continuación */
+                  <div className={`flex ${isSidebarRight ? 'flex-row-reverse' : 'flex-row'} h-full`}>
+                    <div
+                      className="w-[33%] p-6 flex flex-col justify-between shrink-0"
+                      style={{ backgroundColor: colors.primary + '0D', borderRight: isSidebarRight ? 'none' : `1px solid ${colors.secondary}25`, borderLeft: isSidebarRight ? `1px solid ${colors.secondary}25` : 'none' }}
+                    >
+                      <div className="flex flex-col gap-6">
+                        {isLastCont && (
+                          <>
+                            {/* Educación */}
+                            <div style={standardHighlightStyle('education')} className="flex flex-col gap-2 p-1 rounded">
+                              <h3 className={`font-bold tracking-wide uppercase ${f.meta}`} style={{ color: colors.primary }}>
+                                Educación
+                              </h3>
+                              {hasDividers && <div className="h-[1px] w-full" style={{ backgroundColor: colors.secondary + '40' }}></div>}
+                              <div className={`${f.meta}`}>
+                                <p className="font-bold" style={{ color: colors.primary }}>
+                                  {education.degree}
+                                </p>
+                                <p className="opacity-80 mt-0.5">
+                                  {education.institution}
+                                </p>
+                                <p className="opacity-70 text-[9px] mt-0.5">
+                                  {education.status} · {education.period}
+                                </p>
+                              </div>
+                            </div>
+
+                            {/* Certificaciones */}
+                            <div style={standardHighlightStyle('certifications')} className="flex flex-col gap-2 p-1 rounded">
+                              <h3 className={`font-bold tracking-wide uppercase ${f.meta}`} style={{ color: colors.primary }}>
+                                Certificaciones & Idiomas
+                              </h3>
+                              {hasDividers && <div className="h-[1px] w-full" style={{ backgroundColor: colors.secondary + '40' }}></div>}
+                              <div className="flex flex-col gap-1.5">
+                                {certifications.map((cert, index) => (
+                                  <div key={index} className={`flex items-start gap-1 ${f.meta} opacity-90`}>
+                                    <span style={{ color: colors.primary }}>•</span>
+                                    <span>{cert}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          </>
+                        )}
                       </div>
 
-                      {/* Certificaciones */}
-                      <div style={standardHighlightStyle('certifications')} className="flex flex-col gap-2 p-1 rounded">
-                        <h3 className={`font-bold tracking-wide uppercase ${f.meta}`} style={{ color: colors.primary }}>
-                          Certificaciones & Idiomas
-                        </h3>
-                        {hasDividers && <div className="h-[1px] w-full" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                        <div className="flex flex-col gap-1.5">
-                          {certifications.map((cert, index) => (
-                            <div key={index} className={`flex items-start gap-1 ${f.meta} opacity-90`}>
-                              <span style={{ color: colors.primary }}>•</span>
-                              <span>{cert}</span>
-                            </div>
-                          ))}
-                        </div>
+                      <div className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                        <span>{personalInfo.name}</span>
+                        <span className="font-bold">Pág. {pageNumber}/{totalPages}</span>
                       </div>
                     </div>
 
-                    <div className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
-                      <span>{personalInfo.name}</span>
-                      <span className="font-bold">Pág. 2/2</span>
+                    {/* Main Column */}
+                    <div className="flex-1 p-6 flex flex-col justify-between">
+                      <div className={`flex flex-col ${d.sectionGap}`}>
+                        {/* Mini header */}
+                        <div className={`border-b pb-1.5 flex justify-between items-center font-medium uppercase tracking-wider shrink-0 ${f.meta}`} style={{ borderBottomColor: colors.secondary + '40', color: colors.textDark }}>
+                          <span className="font-bold">{personalInfo.name}</span>
+                          <span>{personalInfo.title}</span>
+                        </div>
+
+                        {/* Experiencia continuación */}
+                        {contJobs.length > 0 && (
+                          <div style={standardHighlightStyle('experience')} className="p-1 rounded">
+                            <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
+                              Experiencia Laboral (Cont.)
+                            </h2>
+                            {hasDividers && <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '40' }}></div>}
+                            <div data-cv-list={listPageIdx} className={`flex flex-col ${d.itemGap}`}>
+                              {contJobs.map((job, index) => (
+                                <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
+                                  {(() => {
+                                    const { dateRange, duration } = parsePeriod(job.period);
+                                    return (
+                                      <div className="flex flex-col text-left w-full pb-0.5">
+                                        <h3 className={`font-bold leading-snug ${f.roleTitle}`} style={{ color: colors.primary }}>
+                                          {job.role}
+                                        </h3>
+                                        <div className={`font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap ${f.meta}`} style={{ color: colors.textDark }}>
+                                          <span>{dateRange}</span>
+                                          {duration && (
+                                            <span className={`not-italic font-medium opacity-70 ${f.meta}`}>
+                                              ({duration})
+                                            </span>
+                                          )}
+                                        </div>
+                                      </div>
+                                    );
+                                  })()}
+                                  <div className={`font-bold leading-normal mt-0.5 text-left ${f.companyInfo}`} style={{ color: colors.secondary }}>
+                                    {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
+                                  </div>
+                                  <div className="mt-1 flex flex-col gap-1 text-left">
+                                    {job.bullets.map((bullet, bIndex) => (
+                                      <div key={bIndex} className={`flex items-start gap-1.5 ${f.bullets}`} style={{ color: colors.textDark }}>
+                                        <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.primary }}>•</span>
+                                        <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {isLastCont && (
+                        <div data-cv-reserve className="mt-8 avoid-break flex flex-col items-center">
+                          <div className="h-[0.5px] w-full mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>
+                          <p className="text-[10px] font-bold leading-normal text-center" style={{ color: colors.primary }}>
+                            {personalInfo.name}
+                          </p>
+                          <p className="text-[8px] leading-normal text-center mt-0.5 opacity-80" style={{ color: colors.textDark }}>
+                            {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{headerModality ? ` (${headerModality})` : ''}
+                          </p>
+                        </div>
+                      )}
                     </div>
                   </div>
+                ) : (
+                  /* Layout Columna Única - Página de continuación */
+                  <div>
+                    {/* Mini-Header */}
+                    <div className={`border-b pb-1.5 mb-4 flex justify-between items-center font-medium uppercase tracking-wider shrink-0 ${f.meta}`} style={{ borderBottomColor: hasDividers ? colors.secondary + '40' : 'transparent', color: colors.textDark }}>
+                      <span className="font-bold">{personalInfo.name}</span>
+                      <span>{personalInfo.title}</span>
+                    </div>
 
-                  {/* Main Column Page 2 */}
-                  <div className="flex-1 p-6 flex flex-col justify-between">
                     <div className={`flex flex-col ${d.sectionGap}`}>
-                      {/* Mini header */}
-                      <div className={`border-b pb-1.5 flex justify-between items-center font-medium uppercase tracking-wider shrink-0 ${f.meta}`} style={{ borderBottomColor: colors.secondary + '40', color: colors.textDark }}>
-                        <span className="font-bold">{personalInfo.name}</span>
-                        <span>{personalInfo.title}</span>
-                      </div>
-
-                      {/* Experiencia Parte 2 */}
-                      {secondPageExperience.length > 0 && (
-                        <div style={standardHighlightStyle('experience')} className="p-1 rounded">
+                      {contJobs.length > 0 && (
+                        <div style={standardHighlightStyle('experience')} className="transition-all duration-500 p-1 rounded">
                           <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
-                            Experiencia Laboral (Cont.)
+                            Experiencia Laboral (Continuación)
                           </h2>
                           {hasDividers && <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                          <div className={`flex flex-col ${d.itemGap}`}>
-                            {secondPageExperience.map((job, index) => (
-                              <div key={index} className="avoid-break flex flex-col">
+                          <div data-cv-list={listPageIdx} className={`flex flex-col ${d.itemGap}`}>
+                            {contJobs.map((job, index) => (
+                              <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                                 {(() => {
                                   const { dateRange, duration } = parsePeriod(job.period);
                                   return (
@@ -1880,7 +2011,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                                     </div>
                                   );
                                 })()}
-                                <div className={`font-bold leading-normal mt-0.5 text-left ${f.companyInfo}`} style={{ color: colors.secondary }}>
+                                <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
                                   {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
                                 </div>
                                 <div className="mt-1 flex flex-col gap-1 text-left">
@@ -1896,132 +2027,74 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                           </div>
                         </div>
                       )}
-                    </div>
 
-                    {/* Footer Signature */}
-                    <div className="mt-8 avoid-break flex flex-col items-center">
-                      <div className="h-[0.5px] w-full mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>
-                      <p className="text-[10px] font-bold leading-normal text-center" style={{ color: colors.primary }}>
-                        {personalInfo.name}
-                      </p>
-                      <p className="text-[8px] leading-normal text-center mt-0.5 opacity-80" style={{ color: colors.textDark }}>
-                        {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{headerModality ? ` (${headerModality})` : ''}
-                      </p>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                /* Layout Columna Única - Página 2 */
-                <div>
-                  {/* Mini-Header for Page 2 */}
-                  <div className={`border-b pb-1.5 mb-4 flex justify-between items-center font-medium uppercase tracking-wider shrink-0 ${f.meta}`} style={{ borderBottomColor: hasDividers ? colors.secondary + '40' : 'transparent', color: colors.textDark }}>
-                    <span className="font-bold">{personalInfo.name}</span>
-                    <span>{personalInfo.title}</span>
-                  </div>
-
-                  <div className={`flex flex-col ${d.sectionGap}`}>
-                    {/* Experiencia Profesional (Segunda Parte) */}
-                    {secondPageExperience.length > 0 && (
-                      <div style={standardHighlightStyle('experience')} className="transition-all duration-500 p-1 rounded">
-                        <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
-                          Experiencia Laboral (Continuación)
-                        </h2>
-                        {hasDividers && <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                        <div className={`flex flex-col ${d.itemGap}`}>
-                          {secondPageExperience.map((job, index) => (
-                            <div key={index} className="avoid-break flex flex-col">
-                              {(() => {
-                                const { dateRange, duration } = parsePeriod(job.period);
-                                return (
-                                  <div className="flex flex-col text-left w-full pb-0.5">
-                                    <h3 className={`font-bold leading-snug ${f.roleTitle}`} style={{ color: colors.primary }}>
-                                      {job.role}
-                                    </h3>
-                                    <div className={`font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap ${f.meta}`} style={{ color: colors.textDark }}>
-                                      <span>{dateRange}</span>
-                                      {duration && (
-                                        <span className={`not-italic font-medium opacity-70 ${f.meta}`}>
-                                          ({duration})
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-                                );
-                              })()}
-                              <div className="text-[8.5px] font-bold leading-normal mt-0.5 text-left" style={{ color: colors.secondary }}>
-                                {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
-                              </div>
-                              <div className="mt-1 flex flex-col gap-1 text-left">
-                                {job.bullets.map((bullet, bIndex) => (
-                                  <div key={bIndex} className={`flex items-start gap-1.5 ${f.bullets}`} style={{ color: colors.textDark }}>
-                                    <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.primary }}>•</span>
-                                    <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
-                                  </div>
-                                ))}
-                              </div>
+                      {isLastCont && (
+                        <>
+                          {/* Formación Académica */}
+                          <div style={standardHighlightStyle('education')} className="transition-all duration-500 p-1 rounded">
+                            <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
+                              Educación
+                            </h2>
+                            {hasDividers && <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>}
+                            <div className={`${f.body}`}>
+                              <p className="font-bold leading-normal" style={{ color: colors.primary }}>
+                                {education.degree}
+                              </p>
+                              <p className="opacity-80 leading-normal" style={{ color: colors.textDark }}>
+                                {education.institution} · {education.status} · {education.period}
+                              </p>
                             </div>
-                          ))}
+                          </div>
+
+                          {/* Certificaciones e Idiomas */}
+                          <div style={standardHighlightStyle('certifications')} className="transition-all duration-500 p-1 rounded">
+                            <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
+                              Certificaciones e Idiomas
+                            </h2>
+                            {hasDividers && <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>}
+                            <div className="flex flex-col gap-1 text-left">
+                              {certifications.map((cert, index) => (
+                                <div key={index} className={`flex items-start gap-1.5 ${f.body}`} style={{ color: colors.textDark }}>
+                                  <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.primary }}>•</span>
+                                  <span className="flex-1">{cert}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </>
+                      )}
+                    </div>
+
+                    {isLastCont ? (
+                      <div data-cv-footer>
+                        {/* Signature / Footer */}
+                        <div className="mt-8 avoid-break flex flex-col items-center">
+                          <div className="h-[0.5px] w-full mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>
+                          <p className="text-[10px] font-bold leading-normal text-center" style={{ color: colors.primary }}>
+                            {personalInfo.name}
+                          </p>
+                          <p className="text-[8px] leading-normal text-center mt-0.5 opacity-80" style={{ color: colors.textDark }}>
+                            {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{personalInfo.modality ? ` (${personalInfo.modality})` : ''}
+                          </p>
+                        </div>
+
+                        <div className={`mt-6 flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                          <span>{personalInfo.name}</span>
+                          <span className="font-bold">Página {pageNumber} de {totalPages}</span>
                         </div>
                       </div>
+                    ) : (
+                      <div data-cv-footer className={`mt-6 flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                        <span>{personalInfo.name}</span>
+                        <span className="font-bold">Página {pageNumber} de {totalPages}</span>
+                      </div>
                     )}
-
-                    {/* Formación Académica */}
-                    <div style={standardHighlightStyle('education')} className="transition-all duration-500 p-1 rounded">
-                      <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
-                        Educación
-                      </h2>
-                      {hasDividers && <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                      <div className={`${f.body}`}>
-                        <p className="font-bold leading-normal" style={{ color: colors.primary }}>
-                          {education.degree}
-                        </p>
-                        <p className="opacity-80 leading-normal" style={{ color: colors.textDark }}>
-                          {education.institution} · {education.status} · {education.period}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Certificaciones e Idiomas */}
-                    <div style={standardHighlightStyle('certifications')} className="transition-all duration-500 p-1 rounded">
-                      <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.primary }}>
-                        Certificaciones e Idiomas
-                      </h2>
-                      {hasDividers && <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>}
-                      <div className="flex flex-col gap-1 text-left">
-                        {certifications.map((cert, index) => (
-                          <div key={index} className={`flex items-start gap-1.5 ${f.body}`} style={{ color: colors.textDark }}>
-                            <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.primary }}>•</span>
-                            <span className="flex-1">{cert}</span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
                   </div>
-                </div>
-              )}
-
-              {!isSidebar && (
-                <div>
-                  {/* Signature / Footer */}
-                  <div className="mt-8 avoid-break flex flex-col items-center">
-                    <div className="h-[0.5px] w-full mb-2" style={{ backgroundColor: colors.secondary + '40' }}></div>
-                    <p className="text-[10px] font-bold leading-normal text-center" style={{ color: colors.primary }}>
-                      {personalInfo.name}
-                    </p>
-                    <p className="text-[8px] leading-normal text-center mt-0.5 opacity-80" style={{ color: colors.textDark }}>
-                      {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{personalInfo.modality ? ` (${personalInfo.modality})` : ''}
-                    </p>
-                  </div>
-
-                  <div className={`mt-6 flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
-                    <span>{personalInfo.name}</span>
-                    <span className="font-bold">Página 2 de 2</span>
-                  </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })}
 
       </div>
     );
@@ -2034,6 +2107,7 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
       <div style={wrapperStyle} className="scale-wrapper">
         <div
           id={`${captureId}-p1`}
+          data-cv-page={0}
           className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
           style={{
             ...pageStyle,
@@ -2144,9 +2218,9 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
                   Experiencia Profesional
                 </h2>
                 <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary }}></div>
-                <div className={`flex flex-col ${d.itemGap}`}>
+                <div data-cv-list={0} className={`flex flex-col ${d.itemGap}`}>
                   {firstPageExperience.map((job, index) => (
-                    <div key={index} className="avoid-break flex flex-col">
+                    <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
                       {(() => {
                         const { dateRange, duration } = parsePeriod(job.period);
                         return (
@@ -2183,135 +2257,149 @@ export const CvPreview = forwardRef<HTMLDivElement, CvPreviewProps>(({
             </div>
           </div>
 
-          <div className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+          <div data-cv-footer className={`flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
             <span>{personalInfo.name}</span>
-            <span className="font-bold">Página 1 de 2</span>
+            <span className="font-bold">Página 1 de {totalPages}</span>
           </div>
         </div>
       </div>
 
-      {/* PÁGINA 2 */}
-      <div style={wrapperStyle} className="scale-wrapper">
-        <div
-          id={`${captureId}-p2`}
-          className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
-          style={{
-            ...pageStyle,
-            padding: d.padding,
-            fontFamily: 'Inter, system-ui, sans-serif',
-            backgroundColor: colors.bgPage,
-            color: colors.textDark
-          }}
-        >
-          <div>
-            {/* Mini-Header for Page 2 */}
-            <div className={`border-b pb-1.5 mb-4 flex justify-between items-center font-medium uppercase tracking-wider shrink-0 ${f.meta}`} style={{ borderBottomColor: colors.secondary + '60', color: colors.textDark }}>
-              <span className="font-bold">{personalInfo.name}</span>
-              <span>{personalInfo.title}</span>
-            </div>
+      {/* PÁGINAS DE CONTINUACIÓN */}
+      {renderedContChunks.map((chunk, cIdx) => {
+        const pageNumber = cIdx + 2;
+        const isLastCont = cIdx === renderedContChunks.length - 1;
+        const contJobs = jobsForChunk(chunk);
+        const listPageIdx = pageNumber - 1;
+        return (
+          <div key={pageNumber} style={wrapperStyle} className="scale-wrapper">
+            <div
+              id={`${captureId}-p${pageNumber}`}
+              data-cv-page={listPageIdx}
+              className="cv-page-print shadow-xl border border-slate-200 transition-all duration-300 relative flex flex-col justify-between"
+              style={{
+                ...pageStyle,
+                padding: d.padding,
+                fontFamily: 'Inter, system-ui, sans-serif',
+                backgroundColor: colors.bgPage,
+                color: colors.textDark
+              }}
+            >
+              <div>
+                {/* Mini-Header */}
+                <div className={`border-b pb-1.5 mb-4 flex justify-between items-center font-medium uppercase tracking-wider shrink-0 ${f.meta}`} style={{ borderBottomColor: colors.secondary + '60', color: colors.textDark }}>
+                  <span className="font-bold">{personalInfo.name}</span>
+                  <span>{personalInfo.title}</span>
+                </div>
 
-            <div className={`flex flex-col ${d.sectionGap}`}>
-              {/* Experiencia Profesional (Segunda Parte) */}
-              {secondPageExperience.length > 0 && (
-                <div style={standardHighlightStyle('experience')} className="transition-all duration-500 p-1.5 rounded">
-                  <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.secondary }}>
-                    Experiencia Profesional (Continuación)
-                  </h2>
-                  <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary }}></div>
-                  <div className={`flex flex-col ${d.itemGap}`}>
-                    {secondPageExperience.map((job, index) => (
-                      <div key={index} className="avoid-break flex flex-col">
-                        {(() => {
-                          const { dateRange, duration } = parsePeriod(job.period);
-                          return (
-                            <div className="flex flex-col text-left w-full pb-0.5">
-                              <h3 className={`font-bold leading-snug ${f.roleTitle}`} style={{ color: colors.primary }}>
-                                {job.role}
-                              </h3>
-                              <div className={`font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap ${f.meta}`} style={{ color: colors.textDark }}>
-                                <span>{dateRange}</span>
-                                {duration && (
-                                  <span className={`not-italic font-medium opacity-70 ${f.meta}`}>
-                                    ({duration})
-                                  </span>
-                                )}
-                              </div>
+                <div className={`flex flex-col ${d.sectionGap}`}>
+                  {/* Experiencia continuación */}
+                  {contJobs.length > 0 && (
+                    <div style={standardHighlightStyle('experience')} className="transition-all duration-500 p-1.5 rounded">
+                      <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.secondary }}>
+                        Experiencia Profesional (Continuación)
+                      </h2>
+                      <div className="h-[1px] w-full mt-1 mb-2.5" style={{ backgroundColor: colors.secondary }}></div>
+                      <div data-cv-list={listPageIdx} className={`flex flex-col ${d.itemGap}`}>
+                        {contJobs.map((job, index) => (
+                          <div key={index} data-cv-job={experience.indexOf(job)} className="avoid-break flex flex-col">
+                            {(() => {
+                              const { dateRange, duration } = parsePeriod(job.period);
+                              return (
+                                <div className="flex flex-col text-left w-full pb-0.5">
+                                  <h3 className={`font-bold leading-snug ${f.roleTitle}`} style={{ color: colors.primary }}>
+                                    {job.role}
+                                  </h3>
+                                  <div className={`font-semibold italic opacity-85 mt-0.5 flex items-center gap-1.5 flex-wrap ${f.meta}`} style={{ color: colors.textDark }}>
+                                    <span>{dateRange}</span>
+                                    {duration && (
+                                      <span className={`not-italic font-medium opacity-70 ${f.meta}`}>
+                                        ({duration})
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })()}
+                            <div className={`font-bold leading-normal mt-0.5 text-left ${f.companyInfo}`} style={{ color: colors.secondary }}>
+                              {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
                             </div>
-                          );
-                        })()}
-                        <div className={`font-bold leading-normal mt-0.5 text-left ${f.companyInfo}`} style={{ color: colors.secondary }}>
-                          {job.company} · <span className="font-normal opacity-70" style={{ color: colors.textDark }}>{getLocationWithModality(job.location, job.modality)}</span>
+                            <div className="mt-1 flex flex-col gap-1 text-left">
+                              {job.bullets.map((bullet, bIndex) => (
+                                <div key={bIndex} className={`flex items-start gap-1.5 ${f.bullets}`} style={{ color: colors.textDark }}>
+                                  <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.secondary }}>•</span>
+                                  <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {isLastCont && (
+                    <>
+                      {/* Formación Académica */}
+                      <div style={standardHighlightStyle('education')} className="transition-all duration-500 p-1.5 rounded">
+                        <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.secondary }}>
+                          Formación Académica
+                        </h2>
+                        <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary }}></div>
+                        <div className={`${f.body}`}>
+                          <p className="font-bold leading-normal" style={{ color: colors.primary }}>
+                            {education.degree}
+                          </p>
+                          <p className="opacity-80 leading-normal" style={{ color: colors.textDark }}>
+                            {education.institution} · {education.status} · {education.period}
+                          </p>
                         </div>
-                        <div className="mt-1 flex flex-col gap-1 text-left">
-                          {job.bullets.map((bullet, bIndex) => (
-                            <div key={bIndex} className={`flex items-start gap-1.5 ${f.bullets}`} style={{ color: colors.textDark }}>
+                      </div>
+
+                      {/* Certificaciones e Idiomas */}
+                      <div style={standardHighlightStyle('certifications')} className="transition-all duration-500 p-1.5 rounded">
+                        <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.secondary }}>
+                          Certificaciones e Idiomas
+                        </h2>
+                        <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary }}></div>
+                        <div className="flex flex-col gap-1 text-left">
+                          {certifications.map((cert, index) => (
+                            <div key={index} className={`flex items-start gap-1.5 ${f.body}`} style={{ color: colors.textDark }}>
                               <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.secondary }}>•</span>
-                              <span className="flex-1" dangerouslySetInnerHTML={{ __html: bullet }}></span>
+                              <span className="flex-1">{cert}</span>
                             </div>
                           ))}
                         </div>
                       </div>
-                    ))}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div data-cv-footer>
+                {isLastCont && (
+                  <div className="mt-8 avoid-break flex flex-col items-center">
+                    <div className="h-[0.5px] w-full mb-2" style={{ backgroundColor: colors.secondary + '4D' }}></div>
+                    <p className="text-[10px] font-bold leading-normal text-center" style={{ color: colors.primary }}>
+                      {personalInfo.name}
+                    </p>
+                    <p className="text-[8.5px] font-bold leading-normal text-center mt-0.5 uppercase" style={{ color: colors.secondary }}>
+                      {personalInfo.title}
+                    </p>
+                    <p className="text-[8px] leading-normal text-center mt-0.5 opacity-80" style={{ color: colors.textDark }}>
+                      {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{personalInfo.modality ? ` (${personalInfo.modality})` : ''}
+                    </p>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Formación Académica */}
-              <div style={standardHighlightStyle('education')} className="transition-all duration-500 p-1.5 rounded">
-                <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.secondary }}>
-                  Formación Académica
-                </h2>
-                <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary }}></div>
-                <div className={`${f.body}`}>
-                  <p className="font-bold leading-normal" style={{ color: colors.primary }}>
-                    {education.degree}
-                  </p>
-                  <p className="opacity-80 leading-normal" style={{ color: colors.textDark }}>
-                    {education.institution} · {education.status} · {education.period}
-                  </p>
-                </div>
-              </div>
-
-              {/* Certificaciones e Idiomas */}
-              <div style={standardHighlightStyle('certifications')} className="transition-all duration-500 p-1.5 rounded">
-                <h2 className={`font-bold tracking-wide uppercase leading-normal ${f.sectionTitle}`} style={{ color: colors.secondary }}>
-                  Certificaciones e Idiomas
-                </h2>
-                <div className="h-[1px] w-full mt-1 mb-2" style={{ backgroundColor: colors.secondary }}></div>
-                <div className="flex flex-col gap-1 text-left">
-                  {certifications.map((cert, index) => (
-                    <div key={index} className={`flex items-start gap-1.5 ${f.body}`} style={{ color: colors.textDark }}>
-                      <span className={`leading-none shrink-0 mt-0.5 ${f.bulletMarker}`} style={{ color: colors.secondary }}>•</span>
-                      <span className="flex-1">{cert}</span>
-                    </div>
-                  ))}
+                <div className={`mt-6 flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
+                  <span>{personalInfo.name}</span>
+                  <span className="font-bold">Página {pageNumber} de {totalPages}</span>
                 </div>
               </div>
             </div>
           </div>
-
-          <div>
-            {/* FIRMA / PIE DE PÁGINA */}
-            <div className="mt-8 avoid-break flex flex-col items-center">
-              <div className="h-[0.5px] w-full mb-2" style={{ backgroundColor: colors.secondary + '4D' }}></div>
-              <p className="text-[10px] font-bold leading-normal text-center" style={{ color: colors.primary }}>
-                {personalInfo.name}
-              </p>
-              <p className="text-[8.5px] font-bold leading-normal text-center mt-0.5 uppercase" style={{ color: colors.secondary }}>
-                {personalInfo.title}
-              </p>
-              <p className="text-[8px] leading-normal text-center mt-0.5 opacity-80" style={{ color: colors.textDark }}>
-                {personalInfo.email} &nbsp;·&nbsp; {personalInfo.phone} &nbsp;·&nbsp; {personalInfo.linkedin} &nbsp;·&nbsp; {personalInfo.location}{personalInfo.modality ? ` (${personalInfo.modality})` : ''}
-              </p>
-            </div>
-
-            <div className={`mt-6 flex justify-between items-center border-t pt-2 shrink-0 ${f.meta}`} style={{ borderTopColor: colors.secondary + '20', color: colors.secondary + '80' }}>
-              <span>{personalInfo.name}</span>
-              <span className="font-bold">Página 2 de 2</span>
-            </div>
-          </div>
-        </div>
-      </div>
+        );
+      })}
 
     </div>
   );

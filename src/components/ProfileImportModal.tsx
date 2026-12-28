@@ -20,7 +20,11 @@ import {
   Plus,
   ChevronRight,
   ArrowLeft,
-  Briefcase
+  Briefcase,
+  Info,
+  ShieldCheck,
+  Target,
+  ListChecks
 } from 'lucide-react';
 import { CVData } from '../types';
 import { DEFAULT_CV } from '../defaultCv';
@@ -78,7 +82,13 @@ function attemptProgress(elapsedMs: number, base: number, target: number, late: 
 interface ProfileImportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onProfileImported: (cvData: CVData, mode: ImportDestinationMode, summary?: any, targetTemplate?: 'esteban' | 'ejecutivo' | 'minimalista' | 'fotografico' | 'custom') => void;
+  onProfileImported: (
+    cvData: CVData,
+    mode: ImportDestinationMode,
+    summary?: any,
+    targetTemplate?: 'esteban' | 'ejecutivo' | 'minimalista' | 'fotografico' | 'custom',
+    originalData?: CVData | null
+  ) => void;
   currentMasterProfile?: CVData | null;
   onClearMasterProfile?: () => void;
   onRestoreSampleProfile?: () => void;
@@ -124,7 +134,9 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
   // Result state
   const [extractedData, setExtractedData] = useState<CVData | null>(null);
   const [tempExtractedData, setTempExtractedData] = useState<CVData | null>(null);
+  const [tempOriginalData, setTempOriginalData] = useState<CVData | null>(null);
   const [extractionSummary, setExtractionSummary] = useState<any>(null);
+  const [showAtsInfo, setShowAtsInfo] = useState(false);
 
   const globalCandidateName = typeof window !== 'undefined' ? localStorage.getItem('cv_expert_global_name') : null;
   const globalCandidateEmail = typeof window !== 'undefined' ? localStorage.getItem('cv_expert_global_email') : null;
@@ -149,15 +161,23 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
       setProcessingHint('');
       setElapsedSecs(0);
       setShowTemplateSelection(false);
+      setShowAtsInfo(false);
 
       // Check if there is a saved draft from previous silent parsing
       const savedDraft = localStorage.getItem('cv_pilot_draft_extracted');
       if (savedDraft) {
         try {
           const parsedDraft = JSON.parse(savedDraft);
-          setTempExtractedData(parsedDraft);
+          if (parsedDraft && parsedDraft.cvData) {
+            setTempExtractedData(ensureCvDataDefaults(parsedDraft.cvData));
+            setTempOriginalData(parsedDraft.originalData ? ensureCvDataDefaults(parsedDraft.originalData) : null);
+          } else {
+            setTempExtractedData(ensureCvDataDefaults(parsedDraft));
+            setTempOriginalData(null);
+          }
         } catch {
           setTempExtractedData(null);
+          setTempOriginalData(null);
         }
       }
     }
@@ -177,8 +197,10 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
       if (!data.cvData) return;
 
       const sanitizedCv = ensureCvDataDefaults(data.cvData);
+      const originalSanitized = data.originalData ? ensureCvDataDefaults(data.originalData) : null;
       setTempExtractedData(sanitizedCv);
-      localStorage.setItem('cv_pilot_draft_extracted', JSON.stringify(sanitizedCv));
+      setTempOriginalData(originalSanitized);
+      localStorage.setItem('cv_pilot_draft_extracted', JSON.stringify({ cvData: sanitizedCv, originalData: originalSanitized }));
       const summary = data.extractionSummary || {
         candidateName: sanitizedCv.personalInfo?.name || 'Currículum',
         totalExperiences: sanitizedCv.experience?.length || 0,
@@ -198,10 +220,12 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
     if (selectedFile) {
       setShowTemplateSelection(false);
       setTempExtractedData(null);
+      setTempOriginalData(null);
       setExtractionSummary(null);
       localStorage.removeItem('cv_pilot_draft_extracted');
     } else {
       setTempExtractedData(null);
+      setTempOriginalData(null);
       setExtractionSummary(null);
       setUploadProgress(0);
       setProcessingStatus('');
@@ -344,7 +368,8 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
           tempExtractedData,
           desiredMode === 'as_is' ? 'edit_manual' : 'save_master',
           extractionSummary || { candidateName: tempExtractedData.personalInfo?.name || 'CV' },
-          targetTemplate
+          desiredMode === 'as_is' ? 'custom' : targetTemplate,
+          desiredMode === 'as_is' ? null : tempOriginalData
         );
         onClose();
       }, 300);
@@ -567,6 +592,10 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
         sanitizedCv.personalInfo.photo = globalPhoto;
         sanitizedCv.personalInfo.showPhoto = globalShowPhoto;
       }
+      const sanitizedOriginal = receivedData.originalData
+        ? ensureCvDataDefaults(receivedData.originalData)
+        : null;
+      setTempOriginalData(sanitizedOriginal);
       const summary = receivedData.extractionSummary || {
         candidateName: sanitizedCv.personalInfo?.name || 'Currículum',
         totalExperiences: sanitizedCv.experience?.length || 0,
@@ -582,6 +611,7 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
 
       if (activePathway === 'upload_and_transform') {
         setTempExtractedData(sanitizedCv);
+        setTempOriginalData(sanitizedOriginal);
         setExtractionSummary(summary);
         setShowTemplateSelection(true);
       } else {
@@ -633,7 +663,13 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
   const handleFinish = (mode: ImportDestinationMode) => {
     if (!extractedData) return;
     const finalTemplate = activePathway === 'upload_as_is' ? 'custom' : targetTemplate;
-    onProfileImported(extractedData, mode, extractionSummary, finalTemplate);
+    onProfileImported(
+      extractedData,
+      mode,
+      extractionSummary,
+      finalTemplate,
+      activePathway === 'upload_as_is' ? null : tempOriginalData
+    );
     onClose();
   };
 
@@ -648,7 +684,98 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-[#0c0c0e] border border-zinc-800 w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] text-zinc-100">
+      <div className="relative bg-[#0c0c0e] border border-zinc-800 w-full max-w-xl rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] text-zinc-100">
+
+        {/* Panel informativo ATS (carga y análisis) */}
+        {showAtsInfo && (
+          <div className="absolute inset-0 z-30 bg-[#0b0b0d] flex flex-col animate-in fade-in duration-150" role="dialog" aria-label="Cómo funciona la optimización ATS">
+            <div className="px-4 sm:px-6 py-3.5 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-900/60 shrink-0">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0">
+                  <ShieldCheck className="w-4.5 h-4.5" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-white text-sm sm:text-base leading-tight">Filtros ATS y optimización de tu CV</h3>
+                  <p className="text-[11px] text-zinc-400">Qué revisa la IA, cómo mejora tu CV y cómo cuidamos tus datos</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAtsInfo(false)}
+                className="p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition cursor-pointer shrink-0"
+                aria-label="Cerrar información"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-6 overflow-y-auto space-y-4 flex-1 text-zinc-300">
+              <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/15 p-3.5">
+                <div className="flex items-center gap-2 text-emerald-400 text-xs font-bold mb-1">
+                  <Target className="w-4 h-4" />
+                  <span>¿Qué es un filtro ATS?</span>
+                </div>
+                <p className="text-xs leading-relaxed text-zinc-300">
+                  Un <strong>ATS (Applicant Tracking System)</strong> es el software que usan las empresas para recibir,
+                  leer y ordenar currículums antes de que los vea un reclutador. No “entiende” diseños complejos: busca
+                  texto seleccionable, secciones con títulos estándar, fechas claras, cargos reconocibles y palabras clave
+                  de la oferta. Si tu CV está en columnas, tablas o imágenes, el ATS puede leerlo desordenado o descartarlo.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-sky-400 text-xs font-bold">
+                  <ListChecks className="w-4 h-4" />
+                  <span>Qué revisa y corrige la optimización</span>
+                </div>
+                <ul className="space-y-1.5 text-xs leading-relaxed text-zinc-300 pl-1">
+                  <li className="flex gap-2"><span className="text-sky-400 mt-0.5">•</span><span><strong className="text-zinc-100">Datos de contacto y titular:</strong> nombre, cargo objetivo, email, teléfono y ubicación en texto plano, sin que queden ocultos dentro de gráficos.</span></li>
+                  <li className="flex gap-2"><span className="text-sky-400 mt-0.5">•</span><span><strong className="text-zinc-100">Perfil profesional:</strong> lo reescribimos como un resumen ejecutivo claro y orientado a logros, con tus tecnologías y años de experiencia.</span></li>
+                  <li className="flex gap-2"><span className="text-sky-400 mt-0.5">•</span><span><strong className="text-zinc-100">Experiencia:</strong> conserva todos tus empleos, con cargo, empresa, periodo y viñetas con verbos de acción y resultados medibles; orden cronológico inverso.</span></li>
+                  <li className="flex gap-2"><span className="text-sky-400 mt-0.5">•</span><span><strong className="text-zinc-100">Habilidades:</strong> las agrupa por categorías (lenguajes, frameworks, herramientas, metodologías) para que el ATS y el reclutador las encuentren rápido.</span></li>
+                  <li className="flex gap-2"><span className="text-sky-400 mt-0.5">•</span><span><strong className="text-zinc-100">Formación y certificaciones:</strong> títulos, instituciones y fechas en un formato legible y consistente.</span></li>
+                  <li className="flex gap-2"><span className="text-sky-400 mt-0.5">•</span><span><strong className="text-zinc-100">Plantillas compatibles:</strong> las plantillas de CV Piloto usan una sola columna lógica, encabezados estándar y texto real (no imágenes) para que el contenido sea extraíble.</span></li>
+                </ul>
+              </div>
+
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-purple-400 text-xs font-bold">
+                  <Sparkles className="w-4 h-4" />
+                  <span>Cómo funciona el análisis paso a paso</span>
+                </div>
+                <ol className="space-y-1.5 text-xs leading-relaxed text-zinc-300 pl-1">
+                  <li><strong className="text-zinc-100">1. Lectura del PDF:</strong> extraemos el texto de tu documento directamente en el servidor.</li>
+                  <li><strong className="text-zinc-100">2. Extracción con IA:</strong> Gemini estructura tus datos en dos capas: una <em>copia fiel</em> de tu CV original (lo que verás en “Antes”) y una <em>versión optimizada</em> (lo que verás en “Después”).</li>
+                  <li><strong className="text-zinc-100">3. Verificación y plantilla:</strong> validamos que no falten empleos ni secciones y aplicamos la plantilla que elijas con su paleta original. Tú siempre puedes editarlo todo.</li>
+                  <li><strong className="text-zinc-100">4. Tiempo y resiliencia:</strong> suele tardar entre 15 y 45 segundos. Si un modelo está saturado, se cambia automáticamente a otro sin perder tu progreso.</li>
+                </ol>
+              </div>
+
+              <div className="rounded-xl border border-zinc-800 bg-zinc-900/60 p-3.5 space-y-1.5">
+                <div className="flex items-center gap-2 text-amber-400 text-xs font-bold">
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Privacidad y buenas prácticas</span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-zinc-400">
+                  Tu PDF se envía a la API de IA únicamente para analizarlo; no se publica ni se comparte con terceros
+                  ni se usa para postular sin tu permiso. El CV resultante y el original quedan guardados solo en tu
+                  navegador. Para mejores resultados sube un PDF con texto seleccionable (no una foto escaneada), con
+                  todas tus experiencias y un email/teléfono visibles.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-4 sm:px-6 py-3 border-t border-zinc-800/80 bg-zinc-950/60 shrink-0 flex justify-end">
+              <button
+                type="button"
+                onClick={() => setShowAtsInfo(false)}
+                className="px-4 py-2 text-xs font-bold text-white bg-sky-600 hover:bg-sky-500 rounded-lg transition cursor-pointer"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Header */}
         <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-900/40">
@@ -676,12 +803,25 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
               </p>
             </div>
           </div>
-          <button
-            onClick={handleClose}
-            className="p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!showTemplateSelection && (
+              <button
+                type="button"
+                onClick={() => setShowAtsInfo(true)}
+                className="p-1.5 text-sky-400 hover:text-sky-300 hover:bg-sky-500/10 rounded-lg transition cursor-pointer"
+                title="¿Qué son los filtros ATS y cómo optimizamos tu CV?"
+                aria-label="Información sobre filtros ATS y optimización"
+              >
+                <Info className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              onClick={handleClose}
+              className="p-1.5 text-zinc-400 hover:text-white hover:bg-zinc-800 rounded-lg transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Modal Body */}
@@ -865,6 +1005,15 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
                       ? 'Recomendado: Extrae tus datos y los adapta automáticamente a una plantilla profesional ATS.'
                       : 'Conserva el contenido exacto de tu PDF para una edición directa y rápida.'}
                   </p>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowAtsInfo(true)}
+                    className="mx-auto inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline cursor-pointer"
+                  >
+                    <Info className="w-3.5 h-3.5" />
+                    <span>¿Qué son los filtros ATS y cómo mejoramos tu CV?</span>
+                  </button>
                 </div>
               ) : null}
 
@@ -1537,9 +1686,20 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
                       {processingStatus || 'Procesando tu CV…'}
                     </span>
                   </div>
-                  <span className="text-base sm:text-lg font-bold text-white tabular-nums leading-none shrink-0">
-                    {uploadProgress}%
-                  </span>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="text-base sm:text-lg font-bold text-white tabular-nums leading-none">
+                      {uploadProgress}%
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowAtsInfo(true)}
+                      className="p-0.5 text-sky-400 hover:text-sky-300 transition cursor-pointer"
+                      title="¿Qué estamos haciendo con tu CV? Filtros ATS"
+                      aria-label="Información sobre el análisis ATS en curso"
+                    >
+                      <Info className="w-4 h-4" />
+                    </button>
+                  </div>
                 </div>
 
                 {/* Barra de progreso */}
@@ -1572,7 +1732,8 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
                           tempExtractedData,
                           'save_master',
                           extractionSummary || { candidateName: tempExtractedData.personalInfo?.name || 'CV' },
-                          targetTemplate
+                          targetTemplate,
+                          tempOriginalData
                         );
                         onClose();
                       }

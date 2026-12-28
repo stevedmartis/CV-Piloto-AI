@@ -71,6 +71,8 @@ export interface CVVersion {
   data: CVData;
   /** Snapshot del CV original cargado (o base de la plantilla si no hubo carga). */
   originalData?: CVData;
+  /** true cuando la versión proviene de subir un CV y adaptarlo/plantillarlo. */
+  adaptedFromOriginal?: boolean;
   /** Paleta propia de la versión; si falta se usa la paleta nativa de la plantilla. */
   themeColors?: ThemeColors;
   chatHistory: ChatMessage[];

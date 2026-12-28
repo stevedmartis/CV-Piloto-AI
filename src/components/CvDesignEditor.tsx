@@ -412,9 +412,9 @@ export const CvDesignEditor: React.FC<CvDesignEditorProps> = ({
           <div className="flex items-center gap-2">
             <LayoutGrid className="w-5 h-5 text-sky-400" />
             <div>
-              <h3 className="text-md font-bold text-white">Distribución en 2 Páginas</h3>
+              <h3 className="text-md font-bold text-white">Distribución de Páginas</h3>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Ajuste inteligente de experiencias en Página 1 para evitar saltos indeseados.
+                Ajuste automático de experiencias por página: nunca se cortan títulos ni viñetas.
               </p>
             </div>
           </div>
@@ -453,7 +453,9 @@ export const CvDesignEditor: React.FC<CvDesignEditorProps> = ({
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-zinc-300">Experiencias mostradas en Página 1:</span>
             <span className="text-xs font-bold text-sky-400 font-mono">
-              {experiencesOnFirstPage} {experiencesOnFirstPage === 1 ? 'experiencia' : 'experiencias'}
+              {layoutStatus && layoutStatus.firstPageCount !== experiencesOnFirstPage
+                ? `${layoutStatus.firstPageCount} en Página 1 (objetivo ${experiencesOnFirstPage})`
+                : `${experiencesOnFirstPage} ${experiencesOnFirstPage === 1 ? 'experiencia' : 'experiencias'}`}
             </span>
           </div>
 

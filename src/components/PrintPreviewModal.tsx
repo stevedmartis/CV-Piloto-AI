@@ -77,12 +77,9 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const handleZoomOut = () => setZoomLevel(prev => Math.max(0.5, prev - 0.1));
   const handleResetZoom = () => setZoomLevel(0.85);
 
-  const pageFilterClass =
-    activeTab === 'p1'
-      ? '[&_.scale-wrapper:nth-of-type(n+2)]:hidden'
-      : activeTab === 'p2'
-        ? '[&_.scale-wrapper:first-of-type]:hidden'
-        : '';
+  // Filtro de páginas por CSS con !important para vencer el display:flex inline
+  // que CvPreview aplica a cada .scale-wrapper.
+  const pageFilterClass = activeTab === 'p1' ? 'page-filter-p1' : activeTab === 'p2' ? 'page-filter-p2' : '';
 
   return (
     <div
@@ -102,7 +99,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 <span className="hidden sm:inline">Vista Previa de Impresión &amp; Guardado PDF</span>
               </h2>
               <span className="hidden md:inline-flex shrink-0 text-[10px] font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20 px-2 py-0.5 rounded-full uppercase">
-                A4 (210 × 297 mm)
+                210 × 279 mm · sin cortes
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-zinc-400 truncate flex items-center gap-1.5" title={docTitle}>
@@ -172,7 +169,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 activeTab === 'p2' ? 'bg-zinc-700 text-white shadow' : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              Pág. 2
+              Pág. 2+
             </button>
           </div>
 
@@ -241,6 +238,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
       {/* ─── MAIN PREVIEW BODY ─── */}
       <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-8 flex flex-col items-center gap-8 relative">
+        {activeTab !== 'all' && (
+          <style>{`
+            #print-preview-modal .page-filter-p1 .scale-wrapper:nth-of-type(n+2) { display: none !important; }
+            #print-preview-modal .page-filter-p2 .scale-wrapper:first-of-type { display: none !important; }
+          `}</style>
+        )}
         <div
           className={`w-full flex flex-col items-center gap-10 origin-top ${isDesktopPreview ? 'transition-transform duration-200' : ''} ${pageFilterClass}`}
           style={isDesktopPreview ? { transform: `scale(${zoomLevel})` } : undefined}

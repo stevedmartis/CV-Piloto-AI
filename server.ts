@@ -850,6 +850,16 @@ Además de extraer los datos, debes OPTIMIZAR y ADAPTAR la redacción del currí
    - hasDividers: true si los títulos de sección tienen líneas horizontales divisorias.
    - sectionOrder: El orden exacto en que aparecen las secciones en el documento original.
 
+9. DATOS ORIGINALES (originalData) — COPIA FIEL SIN OPTIMIZAR:
+   - Además de cvData (la versión optimizada), devuelve SIEMPRE originalData con la MISMA estructura, pero con el contenido tal como aparece en el documento de entrada, SIN reescribir, SIN expandir y SIN optimizar. Es el "antes" para comparar contra el "después".
+   - personalInfo: los datos tal como figuran en el documento (si falta un dato, déjalo como string vacío).
+   - profile: el texto de perfil/resumen original tal como está escrito (si no existe, redacta un resumen breve y sobrio usando SOLO información presente; no inventes).
+   - skills: habilidades y categorías tal como aparecen en el documento (sin reagrupar en exceso).
+   - experience: TODOS los empleos del documento con role, company, location, period, modality y bullets con las viñetas originales (misma cantidad y redacción; NO agregues 5 viñetas ni las reescribas).
+   - education y certifications: tal como aparecen en el documento.
+   - designTraits: los mismos detectados en el documento original.
+   - IMPORTANTE: originalData NO debe ser una copia de cvData. No omitas ningún empleo en originalData.
+
 ${linkedinUrl ? `Nota adicional: El perfil de LinkedIn es: ${linkedinUrl}` : ''}
 `;
 
@@ -878,13 +888,10 @@ ${linkedinUrl ? `Nota adicional: El perfil de LinkedIn es: ${linkedinUrl}` : ''}
       text: extractionPrompt
     });
 
-    const parsingSchema = {
+    const cvDataSchema = {
       type: Type.OBJECT,
+      description: "Objeto de datos del currículum extraído con éxito.",
       properties: {
-        cvData: {
-          type: Type.OBJECT,
-          description: "Objeto de datos del currículum extraído con éxito.",
-          properties: {
             personalInfo: {
               type: Type.OBJECT,
               properties: {
@@ -964,6 +971,15 @@ ${linkedinUrl ? `Nota adicional: El perfil de LinkedIn es: ${linkedinUrl}` : ''}
             }
           },
           required: ["personalInfo", "profile", "skills", "experience", "education", "certifications"]
+        };
+
+    const parsingSchema = {
+      type: Type.OBJECT,
+      properties: {
+        cvData: cvDataSchema,
+        originalData: {
+          ...cvDataSchema,
+          description: "Copia fiel SIN optimizar del currículum original subido (el 'antes' para comparar)."
         },
         extractionSummary: {
           type: Type.OBJECT,
@@ -976,7 +992,7 @@ ${linkedinUrl ? `Nota adicional: El perfil de LinkedIn es: ${linkedinUrl}` : ''}
           required: ["candidateName", "totalExperiences", "skillsCategories", "summaryNote"]
         }
       },
-      required: ["cvData", "extractionSummary"]
+      required: ["cvData", "originalData", "extractionSummary"]
     };
 
     let response;
@@ -990,10 +1006,10 @@ ${linkedinUrl ? `Nota adicional: El perfil de LinkedIn es: ${linkedinUrl}` : ''}
         model: modelName,
         contents: contents,
         config: {
-          systemInstruction: "Eres un sistema universal de parsing y estructuración de CVs de máxima precisión ejecutiva. REGLAS SUPREMAS INVIOLABLES:\n1. PERFIL PROFESIONAL (profile): Es OBLIGATORIO redactar un resumen ejecutivo amplio, elocuente y extenso de EXACTAMENTE 3 PÁRRAFOS LARGOS BIEN DESARROLLADOS (entre 180 y 260 palabras en total) divididos por saltos de línea, utilizando storytelling profesional sobre trayectoria, tecnologías principales, arquitecturas limpias, liderazgo y visión de negocio.\n2. EXPERIENCIAS (experience): Extraer ABSOLUTAMENTE TODOS LOS EMPLEOS (sin omitir ninguno) manteniendo de 3 a 5 viñetas técnicas en cada empleo.\nDevuelve siempre un JSON válido.",
+          systemInstruction: "Eres un sistema universal de parsing y estructuración de CVs de máxima precisión ejecutiva. REGLAS SUPREMAS INVIOLABLES:\n1. PERFIL PROFESIONAL (profile): Es OBLIGATORIO redactar un resumen ejecutivo amplio, elocuente y extenso de EXACTAMENTE 3 PÁRRAFOS LARGOS BIEN DESARROLLADOS (entre 180 y 260 palabras en total) divididos por saltos de línea, utilizando storytelling profesional sobre trayectoria, tecnologías principales, arquitecturas limpias, liderazgo y visión de negocio.\n2. EXPERIENCIAS (experience): Extraer ABSOLUTAMENTE TODOS LOS EMPLEOS (sin omitir ninguno) manteniendo de 3 a 5 viñetas técnicas en cada empleo.\n3. DATOS ORIGINALES (originalData): Devuelve SIEMPRE originalData como copia fiel SIN optimizar del documento de entrada (mismos textos, viñetas y empleos originales, sin expandir ni reescribir), para poder mostrar el 'antes' vs el 'después'. No copies cvData en originalData.\nDevuelve siempre un JSON válido.",
           responseMimeType: "application/json",
           responseSchema: parsingSchema,
-          maxOutputTokens: 8192
+          maxOutputTokens: 12288
         }
       }),
       1,

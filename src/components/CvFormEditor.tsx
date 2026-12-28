@@ -260,7 +260,7 @@ export const CvFormEditor: React.FC<CvFormEditorProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-6 h-full overflow-y-auto pr-2 pb-28 lg:pb-8 text-zinc-100">
+    <div className="flex flex-col gap-6 h-full overflow-y-auto pr-2 pb-20 lg:pb-8 text-zinc-100">
 
       {/* ─── INFO GENERAL ─── */}
       <section

@@ -99,7 +99,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                 <span className="hidden sm:inline">Vista Previa de Impresión &amp; Guardado PDF</span>
               </h2>
               <span className="hidden md:inline-flex shrink-0 text-[10px] font-semibold bg-sky-500/10 text-sky-400 border border-sky-500/20 px-2 py-0.5 rounded-full uppercase">
-                210 × 279 mm · sin cortes
+                1 página = 1 hoja · sin cortes
               </span>
             </div>
             <p className="text-[11px] sm:text-xs text-zinc-400 truncate flex items-center gap-1.5" title={docTitle}>
@@ -220,10 +220,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <Info className="w-4 h-4 text-sky-400 shrink-0" />
           <span className="leading-snug sm:hidden">
-            Elige <strong className="text-white">Márgenes: Ninguno</strong> y activa <strong className="text-white">Gráficos de fondo</strong>.
+            Activa <strong className="text-white">Gráficos de fondo</strong>. Cada hoja ya cabe entera sin cortarse.
           </span>
           <span className="hidden sm:inline truncate">
-            <strong className="text-white">Para un guardado perfecto:</strong> En el diálogo de impresión de tu navegador selecciona <strong>Márgenes: "Ninguno"</strong> y activa <strong>"Gráficos en segundo plano"</strong>.
+            <strong className="text-white">Para un guardado perfecto:</strong> Activa <strong>"Gráficos en segundo plano"</strong>. Con <strong>Márgenes: "Ninguno"</strong> aprovechas toda la hoja (en iOS cada página ya está adaptada para no partirse aunque el sistema ponga márgenes).
           </span>
         </div>
         <div className="hidden md:flex items-center gap-3 shrink-0 text-[11px] font-medium text-sky-400">

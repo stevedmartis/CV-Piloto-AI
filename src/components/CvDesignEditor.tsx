@@ -85,7 +85,7 @@ export const CvDesignEditor: React.FC<CvDesignEditorProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-6 h-full overflow-y-auto pr-2 pb-28 lg:pb-8 text-zinc-100">
+    <div className="flex flex-col gap-6 h-full overflow-y-auto pr-2 pb-20 lg:pb-8 text-zinc-100">
 
       {/* ─── 1. SELECTOR DE PLANTILLAS ─── */}
       <section className="bg-zinc-900/40 p-5 rounded-xl border border-zinc-800/80 shadow-lg hover:border-sky-500/30 transition">

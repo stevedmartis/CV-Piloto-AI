@@ -14,7 +14,7 @@ import { PrintPreviewModal } from './components/PrintPreviewModal';
 import { DEFAULT_THEME_COLORS, getTemplateDefaultTheme } from './utils/themePresets';
 import {
   Download, Printer, RotateCcw, Sparkles, Code, CheckCircle, FileText, Menu, History,
-  GitCompare, Eye, Lock, Plus, Trash2, Copy, ArrowLeft, Upload, Edit3, Save, FileJson,
+  GitCompare, MessageCircle, Lock, Plus, Trash2, Copy, ArrowLeft, Upload, Edit3, Save, FileJson,
   Check, Calendar, MessageSquare, Award, ChevronRight, LayoutTemplate, X, Palette, Info, AlertTriangle,
   Linkedin, FileCheck, RefreshCw, Search, Filter, Tag, Layers, Cpu, Briefcase, SlidersHorizontal, CheckSquare,
   ChevronDown, CheckCircle2
@@ -217,6 +217,15 @@ const getVersionSearchMatch = (v: CVVersion, query: string): {
 // sin partirse tanto en hojas A4 como Letter (incluida impresión desde iOS).
 const PAGE_W = 794;
 const PAGE_H = 1054;
+// Hoja física de impresión vectorial: cabe completa dentro del área imprimible real
+// de Chrome/Safari en iOS en papel Letter (área útil ~203.2 × 251 mm por los márgenes
+// del sistema de iOS, que ignora @page margin:0). La página lógica (210 × 279 mm) se
+// escala con CSS `zoom` (que reduce también la caja de layout, a diferencia de
+// `transform: scale`) de modo que 1 página lógica = exactamente 1 hoja física en
+// Chrome de escritorio (Blink) y en Chrome iOS (WebKit), sin páginas en blanco extra.
+const PRINT_SHEET_W_MM = 202;
+const PRINT_SHEET_H_MM = 250;
+const PRINT_ZOOM = 0.893;
 
 export default function App() {
   // Master candidate base profile loaded from LinkedIn / PDF / manual input
@@ -234,29 +243,21 @@ export default function App() {
 
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isPrintPreviewModalOpen, setIsPrintPreviewModalOpen] = useState(false);
-  const [isMobilePreviewOpen, setIsMobilePreviewOpen] = useState(false);
+  // Panel flotante / dock del Asistente IA: abierto por defecto en escritorio, cerrado en móvil.
+  const [isAssistantOpen, setIsAssistantOpen] = useState<boolean>(
+    () => typeof window !== 'undefined' && window.innerWidth >= 1024
+  );
 
-  // Vista previa móvil a pantalla completa: Escape para cerrar, bloquear scroll de fondo
-  // y cerrar automáticamente si se pasa a vista de escritorio (lg).
   useEffect(() => {
-    if (!isMobilePreviewOpen) return;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (!isAssistantOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setIsMobilePreviewOpen(false);
+      if (e.key === 'Escape' && !isImportModalOpen && !isPrintPreviewModalOpen) {
+        setIsAssistantOpen(false);
+      }
     };
     window.addEventListener('keydown', onKeyDown);
-    const mq = window.matchMedia('(min-width: 1024px)');
-    const onMqChange = () => {
-      if (mq.matches) setIsMobilePreviewOpen(false);
-    };
-    mq.addEventListener('change', onMqChange);
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', onKeyDown);
-      mq.removeEventListener('change', onMqChange);
-    };
-  }, [isMobilePreviewOpen]);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAssistantOpen, isImportModalOpen, isPrintPreviewModalOpen]);
 
   const [importModalPathway, setImportModalPathway] = useState<'choose' | 'upload_as_is' | 'upload_and_transform' | 'json' | 'scratch'>('upload_and_transform');
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
@@ -375,7 +376,7 @@ export default function App() {
   });
 
   useEffect(() => {
-    if (!activeVersionId) setIsMobilePreviewOpen(false);
+    if (!activeVersionId) setIsAssistantOpen(false);
   }, [activeVersionId]);
 
   // Local state for the current editing context
@@ -484,7 +485,7 @@ export default function App() {
   };
 
   const getCaptureContainer = (): { element: HTMLElement; id: string } | null => {
-    const desktopIds = [
+    const possibleIds = [
       previewMode === 'original' ? 'cv-capture-area-original' : null,
       previewMode === 'compare' ? 'cv-capture-area-adapted' : null,
       'cv-capture-area',
@@ -492,20 +493,9 @@ export default function App() {
       'cv-capture-area-original'
     ].filter(Boolean) as string[];
 
-    const mobileModalIds = [
-      previewMode === 'original' ? 'cv-capture-area-mobile-original' : null,
-      previewMode === 'compare' ? 'cv-capture-area-mobile-adapted' : null,
-      'cv-capture-area-mobile',
-      'cv-capture-area-mobile-adapted',
-      'cv-capture-area-mobile-original',
-    ].filter(Boolean) as string[];
-
-    const possibleIds = isMobilePreviewOpen ? [...mobileModalIds, ...desktopIds] : desktopIds;
-
     for (const id of possibleIds) {
       const el = document.getElementById(id);
-      // Solo contenedores visibles (evita capturar la vista de escritorio oculta en móvil)
-      if (el && el.getClientRects().length > 0 && el.innerHTML.trim().length > 50) {
+      if (el && el.innerHTML.trim().length > 50) {
         return { element: el, id };
       }
     }
@@ -520,7 +510,7 @@ export default function App() {
   };
 
   const [highlightSection, setHighlightSection] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'chat' | 'editor' | 'design'>('chat');
+  const [activeTab, setActiveTab] = useState<'document' | 'editor' | 'design'>('document');
   const [isAiLoading, setIsAiLoading] = useState(false);
   const [themeColors, setThemeColors] = useState<ThemeColors>(() => {
     try {
@@ -1238,6 +1228,13 @@ export default function App() {
       return result;
     };
 
+    // html2canvas necesita las páginas visibles en el viewport: si el usuario está en
+    // Formulario o Diseño, abrimos la pestaña Documento antes de capturar.
+    if (activeTab !== 'document') {
+      setActiveTab('document');
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+
     const captureResult = getCaptureContainer();
     if (!captureResult) {
       logExport('No se encontró el elemento visual del currículum para exportar.', 'error');
@@ -1461,6 +1458,254 @@ export default function App() {
     return parts.join('\n');
   };
 
+  // Construye un HTML vectorial de impresión robusto tanto para Blink (escritorio) como
+  // para WebKit (Chrome/Safari en iOS). Reglas clave:
+  //  - Ningún estilo inline de escala en las páginas exportadas (ni transform ni height de pantalla).
+  //  - `zoom` en la página lógica dentro de una hoja fija de 202 × 250 mm que cabe en el área
+  //    imprimible de iOS incluso cuando ignora @page (evita páginas desbordadas o en blanco).
+  //  - La vista previa en pantalla del popup escala solo con variable CSS --screen-zoom.
+  const buildVectorPrintHtml = (
+    headContent: string,
+    docTitle: string,
+    forNewTab: boolean
+  ): string | null => {
+    const captureResult = getCaptureContainer();
+    if (!captureResult) return null;
+
+    const safeTitle = escapeHtml(docTitle.trim());
+    const pageNodes = Array.from(captureResult.element.querySelectorAll('.cv-page-print')) as HTMLElement[];
+    const cleanPagesHtml = pageNodes.length > 0
+      ? pageNodes.map((node) => {
+        const clone = node.cloneNode(true) as HTMLElement;
+        clone.style.transform = 'none';
+        clone.style.transformOrigin = 'top left';
+        clone.style.transition = 'none';
+        clone.style.animation = 'none';
+        clone.style.width = `${PAGE_W}px`;
+        clone.style.minWidth = `${PAGE_W}px`;
+        clone.style.maxWidth = `${PAGE_W}px`;
+        clone.style.height = `${PAGE_H}px`;
+        clone.style.minHeight = `${PAGE_H}px`;
+        clone.style.maxHeight = `${PAGE_H}px`;
+        clone.style.margin = '0';
+        clone.style.boxSizing = 'border-box';
+        clone.style.boxShadow = 'none';
+        clone.style.border = 'none';
+        clone.querySelectorAll('.no-print').forEach((np: any) => np.remove());
+        return `<div class="cv-sheet">${clone.outerHTML}</div>`;
+      }).join('\n')
+      : `<div class="cv-sheet">${captureResult.element.innerHTML}</div>`;
+
+    const sharedCss = `
+              @page {
+                size: ${PRINT_SHEET_W_MM}mm ${PRINT_SHEET_H_MM}mm;
+                margin: 0mm !important;
+              }
+              *, *::before, *::after {
+                -webkit-print-color-adjust: exact !important;
+                print-color-adjust: exact !important;
+                box-sizing: border-box !important;
+              }
+              .cv-sheet {
+                position: relative;
+              }
+              .cv-sheet > .cv-page-print {
+                transform: none !important;
+                transition: none !important;
+                animation: none !important;
+              }
+              @media screen {
+                .cv-sheet {
+                  width: auto !important;
+                  height: auto !important;
+                  overflow: visible !important;
+                }
+                .cv-sheet > .cv-page-print {
+                  zoom: var(--screen-zoom, 0.85) !important;
+                  width: ${PAGE_W}px !important;
+                  height: ${PAGE_H}px !important;
+                  min-height: ${PAGE_H}px !important;
+                  max-height: ${PAGE_H}px !important;
+                  box-shadow: 0 10px 30px rgba(0,0,0,0.45) !important;
+                  border: none !important;
+                }
+              }
+              @media print {
+                @page {
+                  size: ${PRINT_SHEET_W_MM}mm ${PRINT_SHEET_H_MM}mm;
+                  margin: 0mm !important;
+                }
+                html, body {
+                  background: #ffffff !important;
+                  width: auto !important;
+                  height: auto !important;
+                  margin: 0 !important;
+                  padding: 0 !important;
+                  overflow: visible !important;
+                }
+                .print-banner { display: none !important; }
+                .screen-wrap {
+                  display: block !important;
+                  padding: 0 !important;
+                  margin: 0 !important;
+                }
+                .cv-sheet {
+                  display: flex !important;
+                  justify-content: center !important;
+                  align-items: flex-start !important;
+                  width: ${PRINT_SHEET_W_MM}mm !important;
+                  height: ${PRINT_SHEET_H_MM}mm !important;
+                  min-height: ${PRINT_SHEET_H_MM}mm !important;
+                  max-height: ${PRINT_SHEET_H_MM}mm !important;
+                  margin: 0 auto !important;
+                  padding: 0 !important;
+                  overflow: hidden !important;
+                  background: #ffffff !important;
+                  page-break-after: always !important;
+                  break-after: page !important;
+                  page-break-inside: avoid !important;
+                  break-inside: avoid !important;
+                }
+                .cv-sheet:last-child {
+                  page-break-after: auto !important;
+                  break-after: auto !important;
+                }
+                .cv-sheet > .cv-page-print {
+                  flex: 0 0 auto !important;
+                  zoom: ${PRINT_ZOOM} !important;
+                  width: ${PAGE_W}px !important;
+                  height: ${PAGE_H}px !important;
+                  min-height: ${PAGE_H}px !important;
+                  max-height: ${PAGE_H}px !important;
+                  margin: 0 !important;
+                  transform: none !important;
+                  box-shadow: none !important;
+                  border: none !important;
+                  overflow: hidden !important;
+                  page-break-inside: avoid !important;
+                  break-inside: avoid !important;
+                  page-break-after: avoid !important;
+                  break-after: avoid !important;
+                }
+              }
+    `;
+
+    const fontsLink = `<link rel="preconnect" href="https://fonts.googleapis.com">
+              <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+              <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">`;
+
+    if (!forNewTab) {
+      return `
+        <!DOCTYPE html>
+        <html lang="es">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>${safeTitle}</title>
+            ${fontsLink}
+            ${headContent}
+            <style>
+              html, body { margin: 0 !important; padding: 0 !important; background: #ffffff !important; }
+              .screen-wrap { display: block !important; padding: 0 !important; margin: 0 !important; }
+              ${sharedCss}
+            </style>
+          </head>
+          <body>
+            <div class="screen-wrap">${cleanPagesHtml}</div>
+          </body>
+        </html>
+      `;
+    }
+
+    return `
+      <!DOCTYPE html>
+      <html lang="es">
+        <head>
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <title>${safeTitle}</title>
+          ${fontsLink}
+          ${headContent}
+          <style>
+            html, body { margin: 0; padding: 0; }
+            body { background-color: #18181b; color: #f4f4f5; font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+            .print-banner {
+              position: sticky;
+              top: 0;
+              z-index: 9999;
+              background: #09090b;
+              color: white;
+              padding: 10px 16px;
+              display: flex;
+              align-items: center;
+              justify-content: space-between;
+              gap: 12px;
+              border-bottom: 1px solid #27272a;
+              box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+            }
+            .print-banner-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 auto; }
+            .print-title { font-size: 13px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .print-tip { font-size: 11px; color: #a1a1aa; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+            .print-tip strong { color: #e4e4e7; font-weight: 600; }
+            .btn-print-now {
+              flex: 0 0 auto;
+              background: #0284c7;
+              color: white;
+              font-weight: 700;
+              padding: 8px 14px;
+              border-radius: 8px;
+              border: none;
+              cursor: pointer;
+              font-size: 12px;
+              box-shadow: 0 4px 12px rgba(2,132,199,0.3);
+              white-space: nowrap;
+            }
+            .screen-wrap { display: flex; flex-direction: column; align-items: center; gap: 20px; padding: 18px 12px 48px 12px; }
+            @media (max-width: 640px) {
+              .print-banner { flex-direction: column; align-items: stretch; padding: 8px 12px; gap: 8px; }
+              .btn-print-now { width: 100%; padding: 9px 12px; }
+            }
+            ${sharedCss}
+          </style>
+        </head>
+        <body>
+          <div class="print-banner">
+            <div class="print-banner-info">
+              <span class="print-title">📄 ${safeTitle}</span>
+              <span class="print-tip">Recomendado: Tamaño <strong>A4 o Carta</strong>, Márgenes <strong>Ninguno</strong> y <strong>Gráficos de fondo</strong> activados (si tu navegador usa papel Carta con márgenes, cada hoja ya está adaptada para no partirse).</span>
+            </div>
+            <button class="btn-print-now" onclick="window.print()">🖨️ Guardar como PDF / Imprimir</button>
+          </div>
+          <div class="screen-wrap">${cleanPagesHtml}</div>
+          <script>
+            (function () {
+              var PAGE_W = ${PAGE_W};
+              function updateScreenZoom() {
+                var vw = document.documentElement.clientWidth || window.innerWidth || 800;
+                var avail = vw < 840 ? (vw - 24) : 794;
+                var z = Math.max(0.3, Math.min(0.89, avail / PAGE_W));
+                document.documentElement.style.setProperty('--screen-zoom', z.toFixed(4));
+              }
+              updateScreenZoom();
+              window.addEventListener('resize', updateScreenZoom);
+              function triggerPrint() {
+                try {
+                  window.focus();
+                  window.print();
+                } catch (e) {
+                  console.error(e);
+                }
+              }
+              var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
+              Promise.race([ready, new Promise(function (resolve) { setTimeout(resolve, 2500); })])
+                .then(function () { setTimeout(triggerPrint, 200); });
+            })();
+          </script>
+        </body>
+      </html>
+    `;
+  };
+
   // Open clean printable document in new tab (bypasses iframe restrictions)
   const handleOpenInNewTab = async (customHtml?: string, title?: string) => {
     logExport('Abriendo CV en nueva pestaña para guardar como PDF...', 'info');
@@ -1470,7 +1715,6 @@ export default function App() {
       const activeVersion = versions.find(v => v.id === activeVersionId);
       const rawTitle = title || activeVersion?.name || `${cvData.personalInfo?.name || 'Mi Currículum'} - ${cvData.personalInfo?.title || 'CV'}`;
       const docTitle = rawTitle.trim();
-      const safeTitle = escapeHtml(docTitle);
 
       let htmlToOpen = customHtml;
       if (!htmlToOpen) {
@@ -1481,280 +1725,13 @@ export default function App() {
           alert('No se pudo encontrar el currículum para abrir.');
           return;
         }
-
         const headContent = await buildInlinedHeadContent();
-
-        // Extract individual page elements cleanly, removing any preview transforms/scales/margins
-        const pageNodes = Array.from(captureResult.element.querySelectorAll('.cv-page-print')) as HTMLElement[];
-        const cleanPagesHtml = pageNodes.length > 0
-          ? pageNodes.map((node) => {
-            const clone = node.cloneNode(true) as HTMLElement;
-            clone.style.transform = 'none';
-            clone.style.transformOrigin = 'top center';
-            clone.style.width = '210mm';
-            clone.style.minWidth = '210mm';
-            clone.style.maxWidth = '210mm';
-            clone.style.height = '279mm';
-            clone.style.minHeight = '279mm';
-            clone.style.maxHeight = '279mm';
-            clone.style.margin = '0 auto';
-            clone.style.boxSizing = 'border-box';
-            clone.style.boxShadow = 'none';
-            clone.querySelectorAll('.scale-wrapper').forEach((w: any) => {
-              w.style.transform = 'none';
-              w.style.width = '100%';
-              w.style.height = 'auto';
-            });
-            clone.querySelectorAll('.no-print').forEach((np: any) => np.remove());
-            return `<div class="cv-page-wrapper">${clone.outerHTML}</div>`;
-          }).join('\n')
-          : `<div class="cv-page-wrapper">${captureResult.element.innerHTML}</div>`;
-
-        htmlToOpen = `
-          <!DOCTYPE html>
-          <html lang="es">
-            <head>
-              <meta charset="utf-8">
-              <meta name="viewport" content="width=device-width, initial-scale=1">
-              <title>${safeTitle}</title>
-              <link rel="preconnect" href="https://fonts.googleapis.com">
-              <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-              <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-              ${headContent}
-              <style>
-                @page {
-                  size: 210mm 279mm;
-                  margin: 0mm !important;
-                }
-                *, *::before, *::after {
-                  -webkit-print-color-adjust: exact !important;
-                  print-color-adjust: exact !important;
-                  color-adjust: exact !important;
-                  box-sizing: border-box !important;
-                }
-                html, body {
-                  margin: 0;
-                  padding: 0;
-                  overflow-x: hidden;
-                }
-                body {
-                  background-color: #18181b;
-                  color: #f4f4f5;
-                  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-                }
-                .print-banner {
-                  position: sticky;
-                  top: 0;
-                  z-index: 9999;
-                  background: #09090b;
-                  color: white;
-                  padding: 10px 16px;
-                  display: flex;
-                  align-items: center;
-                  justify-content: space-between;
-                  gap: 12px;
-                  border-bottom: 1px solid #27272a;
-                  box-shadow: 0 4px 20px rgba(0,0,0,0.5);
-                }
-                .print-banner-info {
-                  display: flex;
-                  flex-direction: column;
-                  gap: 2px;
-                  min-width: 0;
-                  flex: 1 1 auto;
-                }
-                .print-title {
-                  font-size: 13px;
-                  font-weight: 700;
-                  white-space: nowrap;
-                  overflow: hidden;
-                  text-overflow: ellipsis;
-                }
-                .print-tip {
-                  font-size: 11px;
-                  color: #a1a1aa;
-                  white-space: nowrap;
-                  overflow: hidden;
-                  text-overflow: ellipsis;
-                }
-                .print-tip strong { color: #e4e4e7; font-weight: 600; }
-                .btn-print-now {
-                  flex: 0 0 auto;
-                  background: #0284c7;
-                  color: white;
-                  font-weight: 700;
-                  padding: 8px 14px;
-                  border-radius: 8px;
-                  border: none;
-                  cursor: pointer;
-                  font-size: 12px;
-                  box-shadow: 0 4px 12px rgba(2,132,199,0.3);
-                  white-space: nowrap;
-                  transition: background 0.2s;
-                }
-                .btn-print-now:hover { background: #0369a1; }
-                .screen-wrapper {
-                  display: flex;
-                  flex-direction: column;
-                  align-items: center;
-                  gap: 24px;
-                  padding: 20px 10px 48px 10px;
-                }
-                .cv-page-wrapper {
-                  display: flex;
-                  justify-content: center;
-                  align-items: flex-start;
-                  width: 100%;
-                  overflow: hidden;
-                }
-                .cv-page-print {
-                  width: 210mm !important;
-                  min-width: 210mm !important;
-                  max-width: 210mm !important;
-                  height: 279mm !important;
-                  min-height: 279mm !important;
-                  max-height: 279mm !important;
-                  box-sizing: border-box !important;
-                  background: white !important;
-                  box-shadow: 0 10px 30px rgba(0,0,0,0.45) !important;
-                  border: none !important;
-                  margin: 0 auto !important;
-                  overflow: hidden !important;
-                  position: relative !important;
-                  transform-origin: top center;
-                }
-                .scale-wrapper {
-                  transform: none !important;
-                  margin: 0 !important;
-                  padding: 0 !important;
-                }
-                .no-print { display: none !important; }
-                @media (max-width: 640px) {
-                  .print-banner {
-                    flex-direction: column;
-                    align-items: stretch;
-                    padding: 8px 12px;
-                    gap: 8px;
-                  }
-                  .btn-print-now { width: 100%; padding: 9px 12px; }
-                  .screen-wrapper { padding: 12px 8px 32px 8px; gap: 16px; }
-                }
-                @media print {
-                  @page {
-                    size: 210mm 279mm;
-                    margin: 0mm !important;
-                  }
-                  html, body {
-                    background: white !important;
-                    padding: 0 !important;
-                    margin: 0 !important;
-                    width: 210mm !important;
-                    height: 100% !important;
-                    overflow: visible !important;
-                  }
-                  .screen-wrapper {
-                    display: block !important;
-                    padding: 0 !important;
-                    margin: 0 !important;
-                    gap: 0 !important;
-                    width: 210mm !important;
-                  }
-                  .cv-page-wrapper {
-                    display: block !important;
-                    padding: 0 !important;
-                    margin: 0 !important;
-                    width: 210mm !important;
-                    height: 279mm !important;
-                    min-height: 279mm !important;
-                    max-height: 279mm !important;
-                    overflow: hidden !important;
-                    page-break-inside: avoid !important;
-                    break-inside: avoid !important;
-                    page-break-after: always !important;
-                    break-after: page !important;
-                  }
-                  .cv-page-wrapper:last-child {
-                    page-break-after: auto !important;
-                    break-after: auto !important;
-                  }
-                  .cv-page-print {
-                    margin: 0 !important;
-                    box-shadow: none !important;
-                    border: none !important;
-                    width: 210mm !important;
-                    min-width: 210mm !important;
-                    max-width: 210mm !important;
-                    height: 279mm !important;
-                    min-height: 279mm !important;
-                    max-height: 279mm !important;
-                    box-sizing: border-box !important;
-                    page-break-inside: avoid !important;
-                    break-inside: avoid !important;
-                    page-break-after: avoid !important;
-                    break-after: avoid !important;
-                    transform: none !important;
-                    overflow: hidden !important;
-                  }
-                  .print-banner { display: none !important; }
-                }
-              </style>
-            </head>
-            <body>
-              <div class="print-banner">
-                <div class="print-banner-info">
-                  <span class="print-title">📄 ${safeTitle}</span>
-                  <span class="print-tip">Márgenes: <strong>Ninguno</strong> · Gráficos de fondo: <strong>activados</strong></span>
-                </div>
-                <button class="btn-print-now" onclick="window.print()">🖨️ Guardar como PDF / Imprimir</button>
-              </div>
-              <div class="screen-wrapper">
-                ${cleanPagesHtml}
-              </div>
-              <script>
-                (function () {
-                  var A4_WIDTH = 794;
-                  var A4_HEIGHT = 1054;
-                  function fitPages() {
-                    var viewportWidth = document.documentElement.clientWidth || window.innerWidth;
-                    var scale = viewportWidth < 840 ? Math.min(1, (viewportWidth - 16) / A4_WIDTH) : 1;
-                    var wrappers = document.querySelectorAll('.cv-page-wrapper');
-                    for (var i = 0; i < wrappers.length; i++) {
-                      var wrapper = wrappers[i];
-                      var page = wrapper.querySelector('.cv-page-print');
-                      if (!page) continue;
-                      if (scale < 0.999) {
-                        page.style.transformOrigin = 'top center';
-                        page.style.transform = 'scale(' + scale + ')';
-                        wrapper.style.height = Math.round(A4_HEIGHT * scale) + 'px';
-                      } else {
-                        page.style.transform = '';
-                        wrapper.style.height = '';
-                      }
-                    }
-                  }
-                  fitPages();
-                  window.addEventListener('resize', fitPages);
-                  window.addEventListener('beforeprint', function () {
-                    document.querySelectorAll('.cv-page-print').forEach(function (p) { p.style.transform = 'none'; });
-                    document.querySelectorAll('.cv-page-wrapper').forEach(function (w) { w.style.height = ''; });
-                  });
-                  window.addEventListener('afterprint', fitPages);
-                  function triggerPrint() {
-                    try {
-                      window.focus();
-                      window.print();
-                    } catch (e) {
-                      console.error(e);
-                    }
-                  }
-                  var ready = document.fonts && document.fonts.ready ? document.fonts.ready : Promise.resolve();
-                  Promise.race([ready, new Promise(function (resolve) { setTimeout(resolve, 1500); })])
-                    .then(function () { setTimeout(triggerPrint, 150); });
-                })();
-              </script>
-            </body>
-          </html>
-        `;
+        htmlToOpen = buildVectorPrintHtml(headContent, docTitle, true) || '';
+        if (!htmlToOpen) {
+          exportWindow?.close();
+          logExport('No se pudo preparar el documento de impresión.', 'error');
+          return;
+        }
       }
 
       const blob = new Blob([htmlToOpen], { type: 'text/html;charset=utf-8' });
@@ -1791,123 +1768,12 @@ export default function App() {
         return;
       }
 
-      logExport(`Elemento localizado (#${captureResult.id}). Compilando estilos vectoriales...`, 'info');
-
-      // Collect all head stylesheets and fonts (inlined so they work inside the iframe)
       const headContent = await buildInlinedHeadContent();
-
       const activeVersion = versions.find(v => v.id === activeVersionId);
-      const rawTitle = (activeVersion?.name || `${cvData.personalInfo?.name || 'Mi Currículum'} - ${cvData.personalInfo?.title || 'CV'}`).trim();
-      const docTitle = rawTitle;
-      const safeDocTitle = escapeHtml(docTitle);
+      const docTitle = (activeVersion?.name || `${cvData.personalInfo?.name || 'Mi Currículum'} - ${cvData.personalInfo?.title || 'CV'}`).trim();
+      const printHtml = buildVectorPrintHtml(headContent, docTitle, false);
+      if (!printHtml) throw new Error('No se pudo compilar el documento vectorial.');
 
-      const pageNodes = Array.from(captureResult.element.querySelectorAll('.cv-page-print')) as HTMLElement[];
-      const cleanPagesHtml = pageNodes.length > 0
-        ? pageNodes.map((node) => {
-          const clone = node.cloneNode(true) as HTMLElement;
-          clone.style.transform = 'none';
-          clone.style.transformOrigin = 'top center';
-          clone.style.width = '210mm';
-          clone.style.minWidth = '210mm';
-          clone.style.maxWidth = '210mm';
-          clone.style.height = '279mm';
-          clone.style.minHeight = '279mm';
-          clone.style.maxHeight = '279mm';
-          clone.style.margin = '0 auto';
-          clone.style.boxSizing = 'border-box';
-          clone.style.boxShadow = 'none';
-          clone.style.border = 'none';
-          clone.querySelectorAll('.scale-wrapper').forEach((w: any) => {
-            w.style.transform = 'none';
-            w.style.width = '100%';
-            w.style.height = 'auto';
-            w.style.margin = '0';
-            w.style.padding = '0';
-          });
-          clone.querySelectorAll('.no-print').forEach((np: any) => np.remove());
-          return `<div class="cv-page-wrapper">${clone.outerHTML}</div>`;
-        }).join('\n')
-        : `<div class="cv-page-wrapper">${captureResult.element.innerHTML}</div>`;
-
-      const printHtml = `
-        <!DOCTYPE html>
-        <html lang="es">
-          <head>
-            <meta charset="utf-8">
-            <meta name="viewport" content="width=device-width, initial-scale=1">
-            <title>${safeDocTitle}</title>
-            <link rel="preconnect" href="https://fonts.googleapis.com">
-            <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-            <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-            ${headContent}
-            <style>
-              @page {
-                size: 210mm 279mm;
-                margin: 0mm !important;
-              }
-              *, *::before, *::after {
-                -webkit-print-color-adjust: exact !important;
-                print-color-adjust: exact !important;
-                color-adjust: exact !important;
-                box-sizing: border-box !important;
-              }
-              body, html {
-                background: #ffffff !important;
-                margin: 0 !important;
-                padding: 0 !important;
-                width: 100% !important;
-              }
-              .cv-page-wrapper {
-                display: block !important;
-                padding: 0 !important;
-                margin: 0 !important;
-                width: 210mm !important;
-                height: 279mm !important;
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-                page-break-after: always !important;
-                break-after: page !important;
-                overflow: hidden !important;
-              }
-              .cv-page-wrapper:last-child {
-                page-break-after: auto !important;
-                break-after: auto !important;
-              }
-              .cv-page-print {
-                width: 210mm !important;
-                height: 279mm !important;
-                min-height: 279mm !important;
-                max-height: 279mm !important;
-                margin: 0 auto !important;
-                box-shadow: none !important;
-                border: none !important;
-                background: white !important;
-                page-break-inside: avoid !important;
-                break-inside: avoid !important;
-                page-break-after: avoid !important;
-                break-after: avoid !important;
-                overflow: hidden !important;
-              }
-              .scale-wrapper {
-                transform: none !important;
-                margin: 0 !important;
-                padding: 0 !important;
-              }
-              .no-print {
-                display: none !important;
-              }
-            </style>
-          </head>
-          <body class="bg-white">
-            <div style="display: flex; flex-direction: column; align-items: center; justify-content: flex-start; margin: 0; padding: 0;">
-              ${cleanPagesHtml}
-            </div>
-          </body>
-        </html>
-      `;
-
-      // Create a hidden print iframe to reliably trigger the native print dialog
-      logExport('Creando entorno de impresión aislado...', 'info');
       const printIframe = document.createElement('iframe');
       printIframe.setAttribute('title', 'Print Frame');
       printIframe.style.position = 'fixed';
@@ -1949,7 +1815,7 @@ export default function App() {
             setIsExporting(false);
           }, 3500);
         }
-      }, 350);
+      }, 600);
     } catch (err: any) {
       logExport(`Error al abrir diálogo: ${err?.message || err}`, 'error');
       console.error('Error triggering print:', err);
@@ -2321,7 +2187,8 @@ export default function App() {
       if (activeVersionId) {
         setCvData(sanitized);
         setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
-        setActiveTab('chat');
+        setActiveTab('document');
+        setIsAssistantOpen(true);
       } else {
         const candName = sanitized.personalInfo.name ? `CV ${sanitized.personalInfo.name}` : 'Currículum Base';
         const newId = `cv-${Date.now()}`;
@@ -2340,7 +2207,8 @@ export default function App() {
         setActiveVersionId(newId);
         setCvData(sanitized);
         setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
-        setActiveTab('chat');
+        setActiveTab('document');
+        setIsAssistantOpen(true);
       }
     } else if (mode === 'create_version') {
       const candName = sanitized.personalInfo.name ? `CV ${sanitized.personalInfo.name}` : 'Nuevo Currículum Base';
@@ -3942,7 +3810,7 @@ export default function App() {
   const originalPreviewConfig = getOriginalPreviewConfig();
 
   return (
-    <div className="min-h-screen lg:h-screen lg:overflow-hidden bg-[#09090b] text-zinc-100 flex flex-col font-sans">
+    <div className="h-[100dvh] overflow-hidden bg-[#09090b] text-zinc-100 flex flex-col font-sans">
 
       {/* ─── HEADER / NAVBAR ─── */}
       <header className="bg-[#09090b]/80 backdrop-blur-md border-b border-zinc-800/80 py-2.5 sm:py-3 px-3 sm:px-6 sticky top-0 z-50 shadow-sm no-print">
@@ -4144,180 +4012,134 @@ export default function App() {
       </header>
 
       {/* ─── WORKSPACE CONTENT ─── */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:h-[calc(100vh-76px)] lg:overflow-hidden">
+      <main className={`flex-1 min-h-0 w-full max-w-[1600px] mx-auto p-3 sm:p-4 lg:p-6 flex flex-col overflow-hidden transition-all duration-200 ${isAssistantOpen ? 'lg:pr-[428px]' : ''}`}>
 
-        {/* Left Side: Editor Panels (40% width) */}
-        <div className="lg:col-span-5 flex flex-col h-[calc(100dvh-80px)] min-h-[420px] sm:h-[calc(100dvh-96px)] lg:h-full bg-zinc-900/40 lg:backdrop-blur-md rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
+        <div className="flex-1 min-h-0 w-full flex flex-col bg-[#0f0f12] rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
 
-          {/* Tabs header */}
-          <div className="flex bg-zinc-950/70 border-b border-zinc-800/80 p-1.5 sm:p-2 shrink-0 gap-1">
-            <button
-              onClick={() => setActiveTab('chat')}
-              className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${activeTab === 'chat'
-                ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
-                : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-            >
-              <Sparkles className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${activeTab === 'chat' ? 'text-sky-400' : ''}`} />
-              <span className="truncate">Asistente IA</span>
-            </button>
-            <button
-              onClick={() => setActiveTab('editor')}
-              disabled={isAiLoading}
-              className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${isAiLoading
-                ? 'opacity-40 cursor-not-allowed text-zinc-500'
-                : activeTab === 'editor'
+          {/* Tabs principales: Documento / Formulario / Diseño */}
+          <div className="flex items-center bg-zinc-950/70 border-b border-zinc-800/80 p-1.5 sm:p-2 shrink-0 gap-1.5 sm:gap-2">
+            <div className="flex flex-1 items-center gap-1">
+              <button
+                onClick={() => setActiveTab('document')}
+                className={`flex-1 sm:flex-none sm:px-6 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${activeTab === 'document'
                   ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
-                  : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              title={isAiLoading ? "Desactivado mientras la IA procesa tu solicitud" : undefined}
-            >
-              {isAiLoading ? (
-                <Lock className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-zinc-500" />
-              ) : (
-                <Code className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${activeTab === 'editor' ? 'text-sky-400' : ''}`} />
-              )}
-              <span className="truncate">Formulario</span>
-            </button>
+                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  }`}
+                title="Ver el documento con su plantilla, Antes, Después y Comparar"
+              >
+                <FileText className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'document' ? 'text-sky-400' : ''}`} />
+                <span className="truncate">Documento</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('editor')}
+                disabled={isAiLoading}
+                className={`flex-1 sm:flex-none sm:px-6 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition ${isAiLoading
+                  ? 'opacity-40 cursor-not-allowed text-zinc-500'
+                  : activeTab === 'editor'
+                    ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  } cursor-pointer`}
+                title={isAiLoading ? "Desactivado mientras la IA procesa tu solicitud" : undefined}
+              >
+                {isAiLoading ? <Lock className="w-3.5 h-3.5 shrink-0" /> : <Code className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'editor' ? 'text-sky-400' : ''}`} />}
+                <span className="truncate">Formulario</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('design')}
+                disabled={isAiLoading}
+                className={`flex-1 sm:flex-none sm:px-6 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition ${isAiLoading
+                  ? 'opacity-40 cursor-not-allowed text-zinc-500'
+                  : activeTab === 'design'
+                    ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  } cursor-pointer`}
+                title={isAiLoading ? "Desactivado mientras la IA procesa tu solicitud" : undefined}
+              >
+                <Palette className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'design' ? 'text-sky-400' : ''}`} />
+                <span className="truncate">Diseño</span>
+              </button>
+            </div>
+
+            {/* Acceso directo al Asistente IA (además del botón circular inferior) */}
             <button
-              onClick={() => setActiveTab('design')}
-              disabled={isAiLoading}
-              className={`flex-1 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition cursor-pointer ${isAiLoading
-                ? 'opacity-40 cursor-not-allowed text-zinc-500'
-                : activeTab === 'design'
-                  ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
-                  : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              title={isAiLoading ? "Desactivado mientras la IA procesa tu solicitud" : undefined}
+              type="button"
+              onClick={() => setIsAssistantOpen(true)}
+              disabled={isAssistantOpen}
+              className={`hidden md:flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold border transition shrink-0 ${isAssistantOpen
+                ? 'bg-sky-500/10 border-sky-500/20 text-sky-300/50 cursor-default'
+                : 'bg-sky-950/60 border-sky-500/30 text-sky-300 hover:bg-sky-900/50 cursor-pointer'
+              }`}
+              title="Abrir el Asistente IA"
             >
-              <Palette className={`w-3.5 h-3.5 sm:w-4 sm:h-4 ${activeTab === 'design' ? 'text-sky-400' : ''}`} />
-              <span className="truncate">Diseño</span>
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Asistente IA</span>
             </button>
           </div>
 
-          {/* Tab content area */}
-          <div className="flex-1 p-4 overflow-hidden bg-transparent flex flex-col relative h-full">
-            <div className={`flex-1 flex flex-col min-h-0 h-full ${activeTab === 'chat' ? '' : 'hidden'}`}>
-              <AiChatPanel
-                cvData={cvData}
-                setCvData={setCvData}
-                chatHistory={chatHistory}
-                setChatHistory={setChatHistory}
-                onLoadingChange={setIsAiLoading}
-                setPreviewMode={setPreviewMode}
-                experiencesOnFirstPage={experiencesOnFirstPage}
-                onExperiencesOnFirstPageChange={handleExperiencesOnFirstPageChange}
-                fontScale={fontScale}
-                onFontScaleChange={handleFontScaleChange}
-                spacingDensity={spacingDensity}
-                onSpacingDensityChange={handleSpacingDensityChange}
-                layoutStatus={layoutStatus}
-                onAutoDistributeChange={setAutoDistribute}
-                onOpenImportModal={() => setIsImportModalOpen(true)}
-              />
-            </div>
-            <div className={`flex-1 flex flex-col min-h-0 h-full ${activeTab === 'editor' ? '' : 'hidden'}`}>
-              <CvFormEditor
-                cvData={cvData}
-                setCvData={setCvData}
-                setHighlightSection={setHighlightSection}
-              />
-            </div>
-            <div className={`flex-1 flex flex-col min-h-0 h-full ${activeTab === 'design' ? '' : 'hidden'}`}>
-              <CvDesignEditor
-                activeTemplate={activeTemplateType}
-                onTemplateChange={(newTpl) => {
-                  const nextPalette = getTemplateDefaultTheme(newTpl);
-                  applyThemePalette(nextPalette);
-                  if (activeVersionId) {
-                    setVersions(prev => prev.map(v => v.id === activeVersionId ? { ...v, templateType: newTpl, themeColors: nextPalette, lastModified: new Date().toISOString() } : v));
-                  }
-                }}
-                themeColors={themeColors}
-                onThemeColorsChange={(newColors) => {
-                  applyThemePalette(newColors);
-                  if (activeVersionId) {
-                    setVersions(prev => prev.map(v => v.id === activeVersionId ? { ...v, themeColors: newColors } : v));
-                  }
-                }}
-                fontScale={fontScale}
-                onFontScaleChange={handleFontScaleChange}
-                spacingDensity={spacingDensity}
-                onSpacingDensityChange={handleSpacingDensityChange}
-                experiencesOnFirstPage={experiencesOnFirstPage}
-                onExperiencesOnFirstPageChange={handleExperiencesOnFirstPageChange}
-                autoDistribute={autoDistribute}
-                onAutoDistributeChange={setAutoDistribute}
-                layoutStatus={layoutStatus}
-              />
-            </div>
-          </div>
-        </div>
+          {/* Tab content */}
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden relative bg-[#121215]">
 
-        {/* Right Side: Live Document Preview (60% width) */}
-        <div className="hidden lg:flex lg:col-span-7 flex-col h-[650px] sm:h-[800px] lg:h-full bg-[#121215] rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden relative">
+            {/* DOCUMENTO: vista completa del CV con Antes / Después / Comparar (siempre montada para exportar desde cualquier tab) */}
+            <div className={`flex-1 min-h-0 flex-col ${activeTab === 'document' ? 'flex' : 'hidden'}`}>
+              <div className="bg-zinc-950/70 border-b border-zinc-800/80 py-2 px-3 sm:px-4 flex items-center justify-between gap-2 shrink-0 z-10">
+                <div className="hidden sm:flex items-center gap-2 shrink-0">
+                  <span className="w-2 h-2 rounded-full bg-[#0284C7] animate-pulse"></span>
+                  <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">
+                    Vista de Documento
+                  </span>
+                </div>
 
-          {/* Grid Decorative Pattern */}
-          <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(#52525b 1px, transparent 1px)', backgroundSize: '24px 24px' }}></div>
+                <div className="flex bg-zinc-900 border border-zinc-800 p-1 rounded-xl gap-1 w-full sm:w-auto">
+                  <button
+                    type="button"
+                    onClick={() => setPreviewMode('original')}
+                    className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] font-bold rounded-lg transition cursor-pointer ${previewMode === 'original'
+                      ? 'bg-zinc-800 text-amber-400 border border-zinc-700/60'
+                      : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                      }`}
+                    title="Ver el CV original cargado, antes de las adaptaciones (Antes)"
+                  >
+                    <History className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden">Antes</span>
+                    <span className="hidden sm:inline">Antes (Original)</span>
+                  </button>
 
-          {/* Preview panel top bar */}
-          <div className="bg-zinc-950/70 border-b border-zinc-800/80 py-2 px-3 sm:px-4 flex flex-col sm:flex-row items-center justify-between gap-2.5 shrink-0 no-print z-10">
-            <div className="flex items-center gap-2 self-start sm:self-auto">
-              <span className="w-2 h-2 rounded-full bg-[#0284C7] animate-pulse"></span>
-              <span className="text-[10px] font-bold text-zinc-300 uppercase tracking-wider">
-                Vista de Documento
-              </span>
-            </div>
+                  <button
+                    type="button"
+                    onClick={() => hasChanges && setPreviewMode('adapted')}
+                    disabled={!hasChanges}
+                    className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] font-bold rounded-lg transition ${!hasChanges
+                      ? 'opacity-40 cursor-not-allowed text-zinc-600 border border-transparent'
+                      : previewMode === 'adapted'
+                        ? 'bg-sky-950 text-sky-400 border border-sky-900/50 cursor-pointer'
+                        : 'text-zinc-400 hover:text-zinc-200 border border-transparent cursor-pointer'
+                      }`}
+                    title={hasChanges ? "Ver versión adaptada por la IA con tus cambios" : "Se activará cuando apliques algún cambio o adaptación"}
+                  >
+                    {hasChanges ? <Sparkles className="w-3.5 h-3.5 shrink-0" /> : <Lock className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="sm:hidden">Después</span>
+                    <span className="hidden sm:inline">Después (Adaptado)</span>
+                  </button>
 
-            {/* Version control tabs */}
-            <div className="flex bg-zinc-900 border border-zinc-800 p-1 rounded-xl">
-              <button
-                onClick={() => setPreviewMode('original')}
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold rounded-lg transition ${previewMode === 'original'
-                  ? 'bg-zinc-800 text-amber-400 border border-zinc-700/60'
-                  : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                title="Ver el CV original cargado, antes de las adaptaciones (Antes)"
-              >
-                <History className="w-3.5 h-3.5" />
-                <span>Antes (Original)</span>
-              </button>
+                  <button
+                    type="button"
+                    onClick={() => hasChanges && setPreviewMode('compare')}
+                    disabled={!hasChanges}
+                    className={`flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 text-[11px] font-bold rounded-lg transition ${!hasChanges
+                      ? 'opacity-40 cursor-not-allowed text-zinc-600 border border-transparent'
+                      : previewMode === 'compare'
+                        ? 'bg-zinc-800 text-teal-400 border border-zinc-700/60 cursor-pointer'
+                        : 'text-zinc-400 hover:text-zinc-200 border border-transparent cursor-pointer'
+                      }`}
+                    title={hasChanges ? "Comparar ambas versiones de forma interactiva" : "Se activará cuando apliques algún cambio o adaptación"}
+                  >
+                    <GitCompare className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate">Comparar</span>
+                  </button>
+                </div>
+              </div>
 
-              <button
-                onClick={() => hasChanges && setPreviewMode('adapted')}
-                disabled={!hasChanges}
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold rounded-lg transition ${!hasChanges
-                  ? 'opacity-40 cursor-not-allowed text-zinc-600'
-                  : previewMode === 'adapted'
-                    ? 'bg-sky-950 text-sky-400 border border-sky-900/50'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                title={hasChanges ? "Ver versión adaptada por la IA con tus cambios" : "Se activará cuando apliques algún cambio o adaptación"}
-              >
-                {hasChanges ? <Sparkles className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-zinc-500" />}
-                <span>Después (Adaptado)</span>
-              </button>
-
-              <button
-                onClick={() => hasChanges && setPreviewMode('compare')}
-                disabled={!hasChanges}
-                className={`flex items-center gap-1.5 px-3 py-1.5 text-[10px] font-bold rounded-lg transition ${!hasChanges
-                  ? 'opacity-40 cursor-not-allowed text-zinc-600'
-                  : previewMode === 'compare'
-                    ? 'bg-zinc-800 text-teal-400 border border-zinc-700/60'
-                    : 'text-zinc-400 hover:text-zinc-200'
-                  }`}
-                title={hasChanges ? "Comparar ambas versiones de forma interactiva" : "Se activará cuando apliques algún cambio o adaptación"}
-              >
-                <GitCompare className="w-3.5 h-3.5" />
-                <span>Comparar</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Interactive Page Container */}
-          <div className="flex-1 overflow-y-auto bg-transparent z-10">
-
+              <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden bg-transparent relative z-10">
             {previewMode === 'adapted' && (
               <CvPreview
                 ref={cvRef}
@@ -4354,7 +4176,7 @@ export default function App() {
             {previewMode === 'compare' && (
               <div className="p-4 sm:p-6 flex flex-col gap-8">
                 {/* Visual side-by-side split */}
-                <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-start">
+                <div className="grid grid-cols-1 2xl:grid-cols-2 gap-6 items-start">
 
                   {/* Original copy */}
                   <div className="flex flex-col gap-2 relative">
@@ -4362,7 +4184,7 @@ export default function App() {
                       <History className="w-3.5 h-3.5 text-amber-400" />
                       <span>Antes: Original</span>
                     </div>
-                    <div className="scale-95 sm:scale-100 origin-top transition-all duration-300">
+                    <div>
                       <CvPreview
                         cvData={getBaseTemplateData()}
                         highlightSection={null}
@@ -4382,7 +4204,7 @@ export default function App() {
                       <Sparkles className="w-3.5 h-3.5 text-sky-400 animate-pulse" />
                       <span>Después: Adaptado</span>
                     </div>
-                    <div className="scale-95 sm:scale-100 origin-top transition-all duration-300">
+                    <div>
                       <CvPreview
                         cvData={cvData}
                         highlightSection={highlightSection}
@@ -4400,8 +4222,56 @@ export default function App() {
                 </div>
               </div>
             )}
-          </div>
 
+              </div>
+            </div>
+
+            {activeTab === 'editor' && (
+              <div className="flex-1 min-h-0 overflow-hidden p-3 sm:p-4">
+                <div className="h-full max-w-4xl mx-auto w-full">
+              <CvFormEditor
+                cvData={cvData}
+                setCvData={setCvData}
+                setHighlightSection={setHighlightSection}
+              />
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'design' && (
+              <div className="flex-1 min-h-0 overflow-hidden p-3 sm:p-4">
+                <div className="h-full max-w-4xl mx-auto w-full">
+              <CvDesignEditor
+                activeTemplate={activeTemplateType}
+                onTemplateChange={(newTpl) => {
+                  const nextPalette = getTemplateDefaultTheme(newTpl);
+                  applyThemePalette(nextPalette);
+                  if (activeVersionId) {
+                    setVersions(prev => prev.map(v => v.id === activeVersionId ? { ...v, templateType: newTpl, themeColors: nextPalette, lastModified: new Date().toISOString() } : v));
+                  }
+                }}
+                themeColors={themeColors}
+                onThemeColorsChange={(newColors) => {
+                  applyThemePalette(newColors);
+                  if (activeVersionId) {
+                    setVersions(prev => prev.map(v => v.id === activeVersionId ? { ...v, themeColors: newColors } : v));
+                  }
+                }}
+                fontScale={fontScale}
+                onFontScaleChange={handleFontScaleChange}
+                spacingDensity={spacingDensity}
+                onSpacingDensityChange={handleSpacingDensityChange}
+                experiencesOnFirstPage={experiencesOnFirstPage}
+                onExperiencesOnFirstPageChange={handleExperiencesOnFirstPageChange}
+                autoDistribute={autoDistribute}
+                onAutoDistributeChange={setAutoDistribute}
+                layoutStatus={layoutStatus}
+              />
+                </div>
+              </div>
+            )}
+
+          </div>
         </div>
 
       </main>
@@ -4420,194 +4290,55 @@ export default function App() {
         />
       </div>
 
-      {/* Botón flotante circular móvil: Vista previa del documento (justo encima del botón circular del chat) */}
-      {!isMobilePreviewOpen && (
+      {/* Botón flotante circular único (abajo a la derecha): abre el Asistente IA */}
+      {!isAssistantOpen && (
         <button
           type="button"
-          onClick={() => setIsMobilePreviewOpen(true)}
-          aria-label="Ver vista previa del documento"
-          title="Ver vista previa del documento"
-          style={{ bottom: 'calc(var(--mobile-chat-top-offset, 0px) + 12px)' }}
-          className="fixed right-5 z-[80] lg:hidden h-14 w-14 rounded-full bg-zinc-900 border border-sky-500/60 text-sky-300 shadow-xl shadow-black/60 flex items-center justify-center active:scale-95 transition cursor-pointer hover:bg-zinc-800"
+          onClick={() => setIsAssistantOpen(true)}
+          aria-label="Abrir Asistente IA"
+          title="Abrir Asistente IA"
+          className="fixed bottom-5 right-5 z-[80] h-14 w-14 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-xl shadow-sky-500/30 border border-sky-400/40 flex items-center justify-center active:scale-95 transition cursor-pointer hover:brightness-110"
         >
-          <Eye className="w-6 h-6" />
+          <MessageCircle className="w-6 h-6" />
         </button>
       )}
 
-      {/* Vista previa móvil a pantalla completa, cerrable, con tabs Antes / Después / Comparar */}
-      {isMobilePreviewOpen && (
-        <div
-          id="mobile-preview-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Vista previa del documento"
-          className="fixed inset-0 z-[110] bg-[#09090b] flex flex-col lg:hidden"
-        >
-          {/* Barra superior */}
-          <div className="px-3 py-2.5 border-b border-zinc-800 bg-zinc-950 flex items-center justify-between gap-2 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
-                <FileText className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-bold text-white leading-tight truncate">Vista previa del documento</p>
-                <p className="text-[10px] text-zinc-400 truncate">{versions.find(v => v.id === activeVersionId)?.name}</p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setIsMobilePreviewOpen(false)}
-              aria-label="Cerrar vista previa"
-              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition cursor-pointer shrink-0"
-            >
-              <X className="w-4 h-4" />
-              <span>Cerrar</span>
-            </button>
+      {/* Panel del Asistente IA:
+          - En móvil: panel inferior de ancho completo anclado al borde inferior, cerrable.
+          - En escritorio: panel lateral derecho dock al que el área principal deja espacio. */}
+      {isAssistantOpen && (
+        <>
+          <div
+            className="fixed inset-0 z-[85] bg-black/50 backdrop-blur-[1px] lg:hidden"
+            onClick={() => setIsAssistantOpen(false)}
+            aria-hidden="true"
+          />
+          <div
+            id="ai-assistant-drawer"
+            role="dialog"
+            aria-label="Asistente IA"
+            className="fixed inset-x-0 bottom-0 z-[90] h-[78dvh] max-h-[86dvh] flex flex-col rounded-t-2xl overflow-hidden border border-b-0 border-zinc-700/80 bg-[#0c0c0e] shadow-2xl shadow-black/70 animate-in slide-in-from-bottom duration-200 lg:inset-x-auto lg:top-[86px] lg:bottom-4 lg:right-4 lg:w-[400px] lg:h-auto lg:max-h-none lg:rounded-2xl lg:border-b"
+          >
+            <AiChatPanel
+              cvData={cvData}
+              setCvData={setCvData}
+              chatHistory={chatHistory}
+              setChatHistory={setChatHistory}
+              onLoadingChange={setIsAiLoading}
+              setPreviewMode={setPreviewMode}
+              experiencesOnFirstPage={experiencesOnFirstPage}
+              onExperiencesOnFirstPageChange={handleExperiencesOnFirstPageChange}
+              fontScale={fontScale}
+              onFontScaleChange={handleFontScaleChange}
+              spacingDensity={spacingDensity}
+              onSpacingDensityChange={handleSpacingDensityChange}
+              layoutStatus={layoutStatus}
+              onAutoDistributeChange={setAutoDistribute}
+              onOpenImportModal={() => setIsImportModalOpen(true)}
+              onClose={() => setIsAssistantOpen(false)}
+            />
           </div>
-
-          {/* Tabs Antes / Después / Comparar */}
-          <div className="px-3 py-2 border-b border-zinc-800 bg-zinc-950/80 shrink-0">
-            <div className="flex bg-zinc-900 border border-zinc-800 p-1 rounded-xl gap-1">
-              <button
-                type="button"
-                onClick={() => setPreviewMode('original')}
-                className={`flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-bold rounded-lg transition cursor-pointer ${previewMode === 'original'
-                  ? 'bg-zinc-800 text-amber-400 border border-zinc-700/60 shadow'
-                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                  }`}
-              >
-                <History className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Antes</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => hasChanges && setPreviewMode('adapted')}
-                disabled={!hasChanges}
-                className={`flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-bold rounded-lg transition ${!hasChanges
-                  ? 'opacity-40 cursor-not-allowed text-zinc-600 border border-transparent'
-                  : previewMode === 'adapted'
-                    ? 'bg-sky-950 text-sky-400 border border-sky-900/50 shadow cursor-pointer'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent cursor-pointer'
-                  }`}
-              >
-                {hasChanges ? <Sparkles className="w-3.5 h-3.5 shrink-0" /> : <Lock className="w-3.5 h-3.5 shrink-0" />}
-                <span className="truncate">Después</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => hasChanges && setPreviewMode('compare')}
-                disabled={!hasChanges}
-                className={`flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-bold rounded-lg transition ${!hasChanges
-                  ? 'opacity-40 cursor-not-allowed text-zinc-600 border border-transparent'
-                  : previewMode === 'compare'
-                    ? 'bg-zinc-800 text-teal-400 border border-zinc-700/60 shadow cursor-pointer'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent cursor-pointer'
-                  }`}
-              >
-                <GitCompare className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">Comparar</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Documento completo con scroll vertical */}
-          <div className="flex-1 overflow-y-auto overflow-x-hidden bg-[#0f0f12] py-3">
-            {previewMode === 'adapted' && (
-              <CvPreview
-                cvData={cvData}
-                highlightSection={null}
-                captureId="cv-capture-area-mobile"
-                templateType={activeTemplateType}
-                themeColors={themeColors}
-                experiencesOnFirstPage={experiencesOnFirstPage}
-                fontScale={fontScale}
-                spacingDensity={spacingDensity}
-                onLayoutStatusChange={setLayoutStatus}
-              />
-            )}
-
-            {previewMode === 'original' && (
-              <div className="relative pt-6">
-                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 bg-amber-500/10 text-amber-400 text-[10px] font-bold px-3 py-1 rounded-full border border-amber-500/20 whitespace-nowrap flex items-center gap-1.5">
-                  <History className="w-3 h-3" />
-                  <span>CV original, antes de la adaptación</span>
-                </div>
-                <CvPreview
-                  cvData={getBaseTemplateData()}
-                  highlightSection={null}
-                  captureId="cv-capture-area-mobile-original"
-                  templateType={originalPreviewConfig.templateType}
-                  themeColors={originalPreviewConfig.themeColors}
-                  experiencesOnFirstPage={experiencesOnFirstPage}
-                  fontScale={fontScale}
-                  spacingDensity={spacingDensity}
-                />
-              </div>
-            )}
-
-            {previewMode === 'compare' && (
-              <div className="px-2 flex flex-col gap-8">
-                <div className="flex flex-col gap-2">
-                  <div className="self-start bg-zinc-900 text-zinc-200 text-[11px] font-bold px-3 py-1 rounded-full border border-zinc-700 flex items-center gap-1.5">
-                    <History className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Antes: Original</span>
-                  </div>
-                  <CvPreview
-                    cvData={getBaseTemplateData()}
-                    highlightSection={null}
-                    captureId="cv-capture-area-mobile-original"
-                    templateType={originalPreviewConfig.templateType}
-                    themeColors={originalPreviewConfig.themeColors}
-                    experiencesOnFirstPage={experiencesOnFirstPage}
-                    fontScale={fontScale}
-                    spacingDensity={spacingDensity}
-                  />
-                </div>
-                <div className="flex flex-col gap-2">
-                  <div className="self-start bg-sky-950 text-sky-300 text-[11px] font-bold px-3 py-1 rounded-full border border-sky-800/60 flex items-center gap-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-sky-400" />
-                    <span>Después: Adaptado</span>
-                  </div>
-                  <CvPreview
-                    cvData={cvData}
-                    highlightSection={null}
-                    captureId="cv-capture-area-mobile-adapted"
-                    templateType={activeTemplateType}
-                    themeColors={themeColors}
-                    experiencesOnFirstPage={experiencesOnFirstPage}
-                    fontScale={fontScale}
-                    spacingDensity={spacingDensity}
-                    onLayoutStatusChange={setLayoutStatus}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Barra inferior de exportación */}
-          <div className="px-3 py-2.5 border-t border-zinc-800 bg-zinc-950 flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setIsMobilePreviewOpen(false);
-                setIsPrintPreviewModalOpen(true);
-              }}
-              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition cursor-pointer"
-            >
-              <Printer className="w-4 h-4 text-sky-400 shrink-0" />
-              <span>Imprimir / PDF</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleMainExportClick}
-              disabled={isGeneratingPdf}
-              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:opacity-50 transition cursor-pointer"
-            >
-              <Download className="w-4 h-4 shrink-0" />
-              <span className="truncate">{preferredExportAction === 'vector_tab' ? 'PDF Vectorial' : 'Descargar PDF'}</span>
-            </button>
-          </div>
-        </div>
+        </>
       )}
 
       {/* Floating Status Toast for Exports & Diagnostics */}

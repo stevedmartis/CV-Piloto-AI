@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ChatMessage, CVData, ApiResponse } from '../types';
 import { ensureCvDataDefaults } from '../utils/cvHelper';
-import { Send, Sparkles, MessageSquare, MessageCircle, RefreshCw, AlertCircle, CornerUpLeft, Mic, MicOff, Sliders, AlertTriangle, CheckCircle, Upload } from 'lucide-react';
+import { Send, Sparkles, MessageSquare, RefreshCw, AlertCircle, CornerUpLeft, Mic, MicOff, Sliders, AlertTriangle, CheckCircle, Upload, X } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
 interface AiChatPanelProps {
@@ -32,6 +32,7 @@ interface AiChatPanelProps {
   } | null;
   onAutoDistributeChange?: (val: boolean) => void;
   onOpenImportModal?: () => void;
+  onClose?: () => void;
 }
 
 const PRESET_INSTRUCTIONS = [
@@ -202,7 +203,8 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   onSpacingDensityChange,
   layoutStatus,
   onAutoDistributeChange,
-  onOpenImportModal
+  onOpenImportModal,
+  onClose
 }) => {
   const [inputText, setInputText] = useState(() => {
     return localStorage.getItem('ai_chat_input_text') || '';
@@ -226,8 +228,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [pendingTextToRestore, setPendingTextToRestore] = useState('');
   const [pendingIdToRemove, setPendingIdToRemove] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const mobileTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const mobileComposerBoxRef = useRef<HTMLDivElement | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSupported, setRecordingSupported] = useState(true);
@@ -333,12 +333,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
 
   // Auto-resize textarea height as content changes
   useEffect(() => {
-    [textareaRef.current, mobileTextareaRef.current].forEach(el => {
-      if (el && el.offsetParent !== null) {
-        el.style.height = 'auto';
-        el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-      }
-    });
+    if (textareaRef.current) {
+      textareaRef.current.style.height = 'auto';
+      textareaRef.current.style.height = `${Math.min(textareaRef.current.scrollHeight, 120)}px`;
+    }
   }, [inputText]);
 
   // Auto-scroll message list container to bottom, preventing the overall browser page from scrolling down/hijacking focus
@@ -350,32 +348,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       });
     }
   }, [chatHistory, isLoading]);
-
-  // Publicar la altura del panel inferior de chat móvil para que el FAB de vista previa
-  // quede siempre justo encima de él cuando está visible (0 si está oculto).
-  useEffect(() => {
-    const updateHeightVar = () => {
-      const el = mobileComposerBoxRef.current;
-      // Distancia desde el borde inferior del viewport hasta el borde superior del panel
-      const topOffset = el && el.getClientRects().length > 0
-        ? Math.max(0, window.innerHeight - el.getBoundingClientRect().top)
-        : 0;
-      document.documentElement.style.setProperty('--mobile-chat-top-offset', `${Math.round(topOffset)}px`);
-    };
-    updateHeightVar();
-    const el = mobileComposerBoxRef.current;
-    let ro: ResizeObserver | null = null;
-    if (el && typeof ResizeObserver !== 'undefined') {
-      ro = new ResizeObserver(updateHeightVar);
-      ro.observe(el);
-    }
-    window.addEventListener('resize', updateHeightVar);
-    return () => {
-      ro?.disconnect();
-      window.removeEventListener('resize', updateHeightVar);
-      document.documentElement.style.removeProperty('--mobile-chat-top-offset');
-    };
-  }, []);
 
   // Loading text rotation
   useEffect(() => {
@@ -398,9 +370,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     } else {
       setChatHistory((prev) => prev.filter((m) => m.id !== msgId));
       setInputText(text);
-      if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-        setTimeout(() => mobileTextareaRef.current?.focus(), 80);
-      }
+
     }
   };
 
@@ -427,7 +397,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setShowCancelModal(false);
     setPendingTextToRestore('');
     setPendingIdToRemove('');
-
   };
 
   const sendInstruction = async (textToSend: string) => {
@@ -620,131 +589,6 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     sendInstruction(inputText);
   };
 
-  const renderComposerBody = (isMobile: boolean) => (
-    <>
-      <style dangerouslySetInnerHTML={{ __html: `
-        @keyframes pulse-red-gradient {
-          0% {
-            transform: scale(1);
-            box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.6);
-          }
-          50% {
-            transform: scale(1.1);
-            box-shadow: 0 0 0 8px rgba(244, 63, 94, 0);
-          }
-          100% {
-            transform: scale(1);
-            box-shadow: 0 0 0 0 rgba(244, 63, 94, 0);
-          }
-        }
-        .animate-pulse-red {
-          animation: pulse-red-gradient 1.4s infinite ease-in-out;
-        }
-      `}} />
-
-      {recordingPermissionError && (
-        <div className="p-3 bg-rose-950/40 border border-rose-500/30 rounded-xl flex items-start gap-2.5 text-xs text-rose-300 animate-in fade-in duration-200">
-          <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 animate-bounce" />
-          <div className="flex-1">
-            <div className="flex items-center justify-between mb-0.5">
-              <span className="font-bold">Acceso al micrófono denegado</span>
-              <button 
-                type="button" 
-                onClick={() => setRecordingPermissionError(false)} 
-                className="text-zinc-400 hover:text-white font-semibold underline text-[10px] cursor-pointer"
-              >
-                Ocultar
-              </button>
-            </div>
-            <p className="text-[11px] text-zinc-300 leading-relaxed">
-              El navegador bloqueó el micrófono. Escribe tu mensaje directamente en el recuadro inferior.
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Quick presets list */}
-      <div className="flex flex-wrap items-center gap-1.5">
-        {onOpenImportModal && (
-          <button
-            type="button"
-            disabled={isLoading}
-            onClick={onOpenImportModal}
-            className="text-[10px] px-2.5 py-1 bg-sky-950/60 border border-sky-500/30 text-[#38BDF8] hover:bg-sky-900/60 hover:text-white rounded-full transition disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer flex items-center gap-1 font-semibold"
-            title="Cargar un nuevo CV (PDF / LinkedIn / JSON) para que la IA lo adapte"
-          >
-            <Upload className="w-3 h-3" />
-            <span>Cargar CV</span>
-          </button>
-        )}
-        {PRESET_INSTRUCTIONS.map((preset, index) => (
-          <button
-            key={index}
-            disabled={isLoading}
-            onClick={() => sendInstruction(preset.text)}
-            className="text-[10px] px-2.5 py-1 bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-sky-400 hover:bg-zinc-800/80 hover:border-zinc-700 rounded-full transition disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer"
-          >
-            ⚡ {preset.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Input form */}
-      <form onSubmit={handleFormSubmit} className="relative flex items-end gap-1.5">
-        <textarea
-          ref={isMobile ? mobileTextareaRef : textareaRef}
-          rows={1}
-          disabled={isLoading}
-          value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              sendInstruction(inputText);
-            }
-          }}
-          placeholder={
-            isRecording 
-              ? "🎙️ Grabando audio... Habla ahora y haz clic en Stop." 
-              : "Pega la oferta de empleo o pide cambios específicos..."
-          }
-          className="flex-1 min-h-[38px] max-h-[120px] bg-zinc-950 text-xs text-zinc-100 placeholder-zinc-500 border border-zinc-800 rounded-xl pl-3 pr-18 py-2.5 focus:outline-none focus:ring-1 focus:ring-sky-500 focus:border-sky-500 resize-none transition leading-relaxed overflow-y-auto scrollbar-none"
-        />
-        
-        {/* Microphone Recording Option */}
-        <button
-          type="button"
-          disabled={isLoading}
-          onClick={toggleRecording}
-          title={
-            isRecording 
-              ? "Detener grabación y mantener texto" 
-              : "Grabar audio para transcribir"
-          }
-          className={`absolute right-9 bottom-1.5 p-1.5 rounded-lg transition shrink-0 cursor-pointer ${
-            isRecording
-              ? 'bg-gradient-to-r from-red-500 to-rose-600 text-white animate-pulse-red'
-              : 'bg-zinc-850 hover:bg-zinc-750 text-zinc-400 hover:text-white'
-          }`}
-        >
-          {isRecording ? (
-            <MicOff className="w-3.5 h-3.5 text-white" />
-          ) : (
-            <Mic className="w-3.5 h-3.5" />
-          )}
-        </button>
-
-        <button
-          type="submit"
-          disabled={isLoading || !inputText.trim() || isRecording}
-          className="absolute right-1.5 bottom-1.5 p-1.5 bg-[#0284C7] hover:bg-sky-600 text-white rounded-lg transition disabled:opacity-40 disabled:hover:bg-[#0284C7] shrink-0 cursor-pointer shadow-sm shadow-sky-500/20"
-        >
-          <Send className="w-3.5 h-3.5" />
-        </button>
-      </form>
-    </>
-  );
-
   return (
     <div className="relative flex flex-col h-full bg-[#0c0c0e] rounded-xl border border-zinc-800/80 overflow-hidden shadow-xl text-zinc-100">
       
@@ -795,25 +639,40 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
             <Sparkles className="w-4 h-4" />
           </div>
           <div>
-            <h3 className="font-bold text-sm text-white">Consultor de Carreras IA</h3>
+            <h3 className="font-bold text-sm text-white">Asistente IA</h3>
             <p className="text-[10px] text-emerald-400 flex items-center gap-1">
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
-              Experto Profesional Activo
+              Consultor de carrera · Experto activo
             </p>
           </div>
         </div>
         
-        <button 
-          onClick={() => {
-            if (window.confirm('¿Estás seguro de que deseas reiniciar la conversación? Tu currículum modificado se mantendrá, pero se limpiará el historial de chat.')) {
-              setChatHistory([]);
-            }
-          }}
-          title="Reiniciar conversación"
-          className="p-1.5 hover:bg-zinc-800 rounded text-zinc-400 hover:text-white transition cursor-pointer"
-        >
-          <RefreshCw className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              if (window.confirm('¿Estás seguro de que deseas reiniciar la conversación? Tu currículum modificado se mantendrá, pero se limpiará el historial de chat.')) {
+                setChatHistory([]);
+              }
+            }}
+            title="Reiniciar conversación"
+            aria-label="Reiniciar conversación"
+            className="p-1.5 hover:bg-zinc-800 rounded text-zinc-400 hover:text-white transition cursor-pointer"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Cerrar asistente IA"
+              aria-label="Cerrar asistente IA"
+              className="p-1.5 hover:bg-zinc-800 rounded text-zinc-300 hover:text-white transition cursor-pointer"
+            >
+              <X className="w-4.5 h-4.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Monitor de Distribución/Capacidad de Página 1 - SÓLO SE MUESTRA SI ALCANZA 99% O MÁS O HAY DESBORDAMIENTO */}
@@ -879,7 +738,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-4 pb-5 lg:pb-52 flex flex-col gap-4">
+      <div ref={messagesContainerRef} className="flex-1 min-h-0 overflow-y-auto p-4 flex flex-col gap-4">
         {chatHistory.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-6 my-auto gap-3">
             <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500 mb-1">
@@ -958,22 +817,128 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         <div ref={chatEndRef} />
       </div>
 
-      {/* Desktop composer: anclado al fondo de la columna del asistente */}
-      <div className="hidden lg:flex bg-[#121214]/95 backdrop-blur-md p-3.5 border-t border-zinc-800/80 flex-col gap-3 shrink-0 lg:absolute lg:bottom-0 lg:left-0 lg:right-0 z-30 shadow-[0_-8px_30px_rgba(0,0,0,0.7)]">
-        {renderComposerBody(false)}
-      </div>
+      {/* Caja del asistente: siempre anclada al fondo del panel en móvil y escritorio */}
+      <div className="bg-[#121214] px-3 pt-3 pb-[calc(0.85rem+env(safe-area-inset-bottom))] sm:px-3.5 sm:py-3.5 lg:pb-3.5 border-t border-zinc-800/80 flex flex-col gap-3 shrink-0 shadow-[0_-8px_24px_rgba(0,0,0,0.4)]">
+            <style dangerouslySetInnerHTML={{ __html: `
+              @keyframes pulse-red-gradient {
+                0% {
+                  transform: scale(1);
+                  box-shadow: 0 0 0 0 rgba(244, 63, 94, 0.6);
+                }
+                50% {
+                  transform: scale(1.1);
+                  box-shadow: 0 0 0 8px rgba(244, 63, 94, 0);
+                }
+                100% {
+                  transform: scale(1);
+                  box-shadow: 0 0 0 0 rgba(244, 63, 94, 0);
+                }
+              }
+              .animate-pulse-red {
+                animation: pulse-red-gradient 1.4s infinite ease-in-out;
+              }
+            `}} />
 
-      {/* Mobile: panel de chat siempre abierto y anclado abajo (bottom) en Asistente IA */}
-      <div
-        ref={mobileComposerBoxRef}
-        data-mobile-chat-composer="true"
-        className="lg:hidden bg-[#121214] px-3 pt-2.5 pb-3 border-t border-zinc-800/80 flex flex-col gap-2.5 shrink-0 shadow-[0_-6px_24px_rgba(0,0,0,0.45)]"
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <MessageCircle className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-          <span className="text-[11px] font-bold text-zinc-200 truncate">Describir cambios o pegar oferta</span>
-        </div>
-        {renderComposerBody(true)}
+            {recordingPermissionError && (
+              <div className="p-3 bg-rose-950/40 border border-rose-500/30 rounded-xl flex items-start gap-2.5 text-xs text-rose-300 animate-in fade-in duration-200">
+                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5 animate-bounce" />
+                <div className="flex-1">
+                  <div className="flex items-center justify-between mb-0.5">
+                    <span className="font-bold">Acceso al micrófono denegado</span>
+                    <button 
+                      type="button" 
+                      onClick={() => setRecordingPermissionError(false)} 
+                      className="text-zinc-400 hover:text-white font-semibold underline text-[10px] cursor-pointer"
+                    >
+                      Ocultar
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-zinc-300 leading-relaxed">
+                    El navegador bloqueó el micrófono. Escribe tu mensaje directamente en el recuadro inferior.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Quick presets list */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onOpenImportModal && (
+                <button
+                  type="button"
+                  disabled={isLoading}
+                  onClick={onOpenImportModal}
+                  className="text-[10px] px-2.5 py-1 bg-sky-950/60 border border-sky-500/30 text-[#38BDF8] hover:bg-sky-900/60 hover:text-white rounded-full transition disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer flex items-center gap-1 font-semibold"
+                  title="Cargar un nuevo CV (PDF / LinkedIn / JSON) para que la IA lo adapte"
+                >
+                  <Upload className="w-3 h-3" />
+                  <span>Cargar CV</span>
+                </button>
+              )}
+              {PRESET_INSTRUCTIONS.map((preset, index) => (
+                <button
+                  key={index}
+                  disabled={isLoading}
+                  onClick={() => sendInstruction(preset.text)}
+                  className="text-[10px] px-2.5 py-1 bg-zinc-900 border border-zinc-800 text-zinc-300 hover:text-sky-400 hover:bg-zinc-800/80 hover:border-zinc-700 rounded-full transition disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer"
+                >
+                  ⚡ {preset.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Input form */}
+            <form onSubmit={handleFormSubmit} className="relative flex items-end gap-1.5">
+              <textarea
+                ref={textareaRef}
+                rows={1}
+                disabled={isLoading}
+                value={inputText}
+                onChange={(e) => setInputText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendInstruction(inputText);
+                  }
+                }}
+                placeholder={
+                  isRecording 
+                    ? "🎙️ Grabando audio... Habla ahora y haz clic en Stop." 
+                    : "Pega la oferta de empleo o pide cambios específicos..."
+                }
+                className="flex-1 min-h-[38px] max-h-[120px] bg-zinc-950 text-xs text-zinc-100 placeholder-zinc-500 border border-zinc-800 rounded-xl pl-3 pr-18 py-2.5 focus:outline-none focus:ring-1 focus:ring-sky-500 focus:border-sky-500 resize-none transition leading-relaxed overflow-y-auto scrollbar-none"
+              />
+        
+              {/* Microphone Recording Option */}
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={toggleRecording}
+                title={
+                  isRecording 
+                    ? "Detener grabación y mantener texto" 
+                    : "Grabar audio para transcribir"
+                }
+                className={`absolute right-9 bottom-1.5 p-1.5 rounded-lg transition shrink-0 cursor-pointer ${
+                  isRecording
+                    ? 'bg-gradient-to-r from-red-500 to-rose-600 text-white animate-pulse-red'
+                    : 'bg-zinc-850 hover:bg-zinc-750 text-zinc-400 hover:text-white'
+                }`}
+              >
+                {isRecording ? (
+                  <MicOff className="w-3.5 h-3.5 text-white" />
+                ) : (
+                  <Mic className="w-3.5 h-3.5" />
+                )}
+              </button>
+
+              <button
+                type="submit"
+                disabled={isLoading || !inputText.trim() || isRecording}
+                className="absolute right-1.5 bottom-1.5 p-1.5 bg-[#0284C7] hover:bg-sky-600 text-white rounded-lg transition disabled:opacity-40 disabled:hover:bg-[#0284C7] shrink-0 cursor-pointer shadow-sm shadow-sky-500/20"
+              >
+                <Send className="w-3.5 h-3.5" />
+              </button>
+            </form>
       </div>
 
     </div>

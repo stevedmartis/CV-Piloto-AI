@@ -234,6 +234,30 @@ export default function App() {
 
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isPrintPreviewModalOpen, setIsPrintPreviewModalOpen] = useState(false);
+  const [isMobilePreviewOpen, setIsMobilePreviewOpen] = useState(false);
+
+  // Vista previa móvil a pantalla completa: Escape para cerrar, bloquear scroll de fondo
+  // y cerrar automáticamente si se pasa a vista de escritorio (lg).
+  useEffect(() => {
+    if (!isMobilePreviewOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsMobilePreviewOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const onMqChange = () => {
+      if (mq.matches) setIsMobilePreviewOpen(false);
+    };
+    mq.addEventListener('change', onMqChange);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+      mq.removeEventListener('change', onMqChange);
+    };
+  }, [isMobilePreviewOpen]);
+
   const [importModalPathway, setImportModalPathway] = useState<'choose' | 'upload_as_is' | 'upload_and_transform' | 'json' | 'scratch'>('upload_and_transform');
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
 
@@ -350,6 +374,10 @@ export default function App() {
     return null;
   });
 
+  useEffect(() => {
+    if (!activeVersionId) setIsMobilePreviewOpen(false);
+  }, [activeVersionId]);
+
   // Local state for the current editing context
   const [cvData, setCvData] = useState<CVData>(DEFAULT_CV);
   const [chatHistory, setChatHistory] = useState<ChatMessage[]>([]);
@@ -456,7 +484,7 @@ export default function App() {
   };
 
   const getCaptureContainer = (): { element: HTMLElement; id: string } | null => {
-    const possibleIds = [
+    const desktopIds = [
       previewMode === 'original' ? 'cv-capture-area-original' : null,
       previewMode === 'compare' ? 'cv-capture-area-adapted' : null,
       'cv-capture-area',
@@ -464,9 +492,20 @@ export default function App() {
       'cv-capture-area-original'
     ].filter(Boolean) as string[];
 
+    const mobileModalIds = [
+      previewMode === 'original' ? 'cv-capture-area-mobile-original' : null,
+      previewMode === 'compare' ? 'cv-capture-area-mobile-adapted' : null,
+      'cv-capture-area-mobile',
+      'cv-capture-area-mobile-adapted',
+      'cv-capture-area-mobile-original',
+    ].filter(Boolean) as string[];
+
+    const possibleIds = isMobilePreviewOpen ? [...mobileModalIds, ...desktopIds] : desktopIds;
+
     for (const id of possibleIds) {
       const el = document.getElementById(id);
-      if (el && el.innerHTML.trim().length > 50) {
+      // Solo contenedores visibles (evita capturar la vista de escritorio oculta en móvil)
+      if (el && el.getClientRects().length > 0 && el.innerHTML.trim().length > 50) {
         return { element: el, id };
       }
     }
@@ -3907,12 +3946,12 @@ export default function App() {
 
       {/* ─── HEADER / NAVBAR ─── */}
       <header className="bg-[#09090b]/80 backdrop-blur-md border-b border-zinc-800/80 py-2.5 sm:py-3 px-3 sm:px-6 sticky top-0 z-50 shadow-sm no-print">
-        <div className="max-w-7xl mx-auto flex flex-col sm:flex-row justify-between sm:items-center gap-2.5 sm:gap-4">
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-2 sm:gap-4">
 
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0 w-full sm:w-auto">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-none">
             <button
               onClick={() => setActiveVersionId(null)}
-              className="flex items-center justify-center gap-1.5 h-9 px-2 sm:px-3 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900/70 sm:bg-zinc-800/50 hover:bg-zinc-800 rounded-xl border border-zinc-700/60 transition cursor-pointer shrink-0"
+              className="flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto px-0 sm:px-3 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900/70 sm:bg-zinc-800/50 hover:bg-zinc-800 rounded-xl border border-zinc-700/60 transition cursor-pointer shrink-0"
               title="Volver al panel"
               aria-label="Volver al panel"
             >
@@ -3925,10 +3964,10 @@ export default function App() {
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-sm sm:text-base font-semibold tracking-tight text-white shrink-0">
+                <span className="text-sm sm:text-base font-semibold tracking-tight text-white truncate min-w-0">
                   CVpiloto
                 </span>
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border truncate ${versions.find(v => v.id === activeVersionId)?.templateType === 'fotografico'
+                <span className={`hidden min-[380px]:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full border truncate shrink-0 ${versions.find(v => v.id === activeVersionId)?.templateType === 'fotografico'
                   ? 'bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20'
                   : 'bg-sky-500/10 text-[#38BDF8] border-sky-500/20'
                   }`}>
@@ -3947,7 +3986,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center flex-nowrap gap-1 sm:gap-2 w-full sm:w-auto justify-end shrink-0">
+          <div className="flex items-center flex-nowrap gap-1 sm:gap-1.5 shrink-0 justify-end">
 
             {/* Sync State / Model Indicator */}
             <div className="hidden xl:flex items-center gap-2 bg-zinc-900/80 px-3 py-1.5 rounded-full border border-zinc-800 text-xs text-zinc-300">
@@ -3958,21 +3997,22 @@ export default function App() {
             {/* Reset */}
             <button
               onClick={handleResetToDefault}
-              className="flex items-center justify-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-800/50 hover:bg-zinc-800 rounded-lg border border-zinc-700/60 transition cursor-pointer shrink-0"
+              className="flex items-center justify-center w-9 h-9 sm:w-auto sm:h-auto gap-1.5 px-0 sm:px-3 py-0 sm:py-1.5 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-800/50 hover:bg-zinc-800 rounded-lg border border-zinc-700/60 transition cursor-pointer shrink-0"
               title="Restaurar la versión original sin cambios"
+              aria-label="Restaurar original"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-zinc-400" />
+              <RotateCcw className="w-4 h-4 text-zinc-400" />
               <span className="hidden sm:inline">Plantilla Ejemplo</span>
             </button>
 
             {/* Print / Open In New Tab */}
             <button
               onClick={() => setIsPrintPreviewModalOpen(true)}
-              className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-800/50 hover:bg-zinc-800 rounded-lg border border-zinc-700/60 transition cursor-pointer whitespace-nowrap shrink-0"
-              title="Abrir vista previa y guardar o imprimir como PDF vectorial"
+              className="flex items-center justify-center w-9 h-9 sm:w-auto sm:h-auto gap-1.5 px-0 sm:px-3 py-0 sm:py-1.5 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-800/50 hover:bg-zinc-800 rounded-lg border border-zinc-700/60 transition cursor-pointer whitespace-nowrap shrink-0"
+              title="Abrir vista previa e imprimir o guardar como PDF"
+              aria-label="Imprimir o guardar como PDF"
             >
-              <Printer className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-              <span className="sm:hidden">Imprimir</span>
+              <Printer className="w-4 h-4 text-zinc-400 shrink-0" />
               <span className="hidden sm:inline">Imprimir / PDF</span>
             </button>
 
@@ -3982,20 +4022,23 @@ export default function App() {
                 <button
                   onClick={handleMainExportClick}
                   disabled={isGeneratingPdf}
-                  className="flex items-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-1.5 sm:py-2.5 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:from-sky-700/50 disabled:to-blue-800/50 transition-all cursor-pointer whitespace-nowrap"
+                  className="flex items-center justify-center w-9 h-9 sm:w-auto sm:h-auto gap-1.5 sm:gap-2 px-0 sm:px-4 py-0 sm:py-2.5 text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:from-sky-700/50 disabled:to-blue-800/50 transition-all cursor-pointer whitespace-nowrap"
                   title={
                     preferredExportAction === 'vector_tab'
                       ? 'Abrir en nueva pestaña para guardar o imprimir como PDF vectorial (texto seleccionable y compatible con ATS)'
                       : 'Descarga directa de archivo PDF en tu ordenador'
                   }
                 >
-                  {preferredExportAction === 'vector_tab' ? (
-                    <Printer className="w-4 h-4 shrink-0" />
-                  ) : (
-                    <Download className="w-4 h-4 shrink-0" />
-                  )}
+                  <Download className="w-4 h-4 shrink-0 sm:hidden" />
+                  <span className="hidden sm:inline-flex">
+                    {preferredExportAction === 'vector_tab' ? (
+                      <Printer className="w-4 h-4 shrink-0" />
+                    ) : (
+                      <Download className="w-4 h-4 shrink-0" />
+                    )}
+                  </span>
 
-                  <span>
+                  <span className="hidden sm:inline">
                     {preferredExportAction === 'vector_tab' ? 'PDF Vectorial' : 'Descarga Directa'}
                   </span>
                 </button>
@@ -4101,10 +4144,10 @@ export default function App() {
       </header>
 
       {/* ─── WORKSPACE CONTENT ─── */}
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 lg:h-[calc(100vh-76px)] lg:overflow-hidden">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:h-[calc(100vh-76px)] lg:overflow-hidden">
 
         {/* Left Side: Editor Panels (40% width) */}
-        <div className="lg:col-span-5 flex flex-col h-[520px] sm:h-[600px] lg:h-full bg-zinc-900/40 lg:backdrop-blur-md rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
+        <div className="lg:col-span-5 flex flex-col h-[calc(100dvh-92px)] min-h-[420px] sm:h-[calc(100dvh-112px)] lg:h-full bg-zinc-900/40 lg:backdrop-blur-md rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
 
           {/* Tabs header */}
           <div className="flex bg-zinc-950/70 border-b border-zinc-800/80 p-1.5 sm:p-2 shrink-0 gap-1">
@@ -4212,7 +4255,7 @@ export default function App() {
         </div>
 
         {/* Right Side: Live Document Preview (60% width) */}
-        <div className="lg:col-span-7 flex flex-col h-[650px] sm:h-[800px] lg:h-full bg-[#121215] rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden relative">
+        <div className="hidden lg:flex lg:col-span-7 flex-col h-[650px] sm:h-[800px] lg:h-full bg-[#121215] rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden relative">
 
           {/* Grid Decorative Pattern */}
           <div className="absolute inset-0 opacity-10 pointer-events-none" style={{ backgroundImage: 'radial-gradient(#52525b 1px, transparent 1px)', backgroundSize: '24px 24px' }}></div>
@@ -4376,6 +4419,195 @@ export default function App() {
           spacingDensity={spacingDensity}
         />
       </div>
+
+      {/* Botón flotante circular móvil: Vista previa del documento (justo encima del botón circular del chat) */}
+      {!isMobilePreviewOpen && (
+        <button
+          type="button"
+          onClick={() => setIsMobilePreviewOpen(true)}
+          aria-label="Ver vista previa del documento"
+          title="Ver vista previa del documento"
+          className="fixed bottom-[5.5rem] right-5 z-[80] lg:hidden h-14 w-14 rounded-full bg-zinc-900 border border-sky-500/60 text-sky-300 shadow-xl shadow-black/60 flex items-center justify-center active:scale-95 transition cursor-pointer hover:bg-zinc-800"
+        >
+          <Eye className="w-6 h-6" />
+        </button>
+      )}
+
+      {/* Vista previa móvil a pantalla completa, cerrable, con tabs Antes / Después / Comparar */}
+      {isMobilePreviewOpen && (
+        <div
+          id="mobile-preview-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Vista previa del documento"
+          className="fixed inset-0 z-[110] bg-[#09090b] flex flex-col lg:hidden"
+        >
+          {/* Barra superior */}
+          <div className="px-3 py-2.5 border-b border-zinc-800 bg-zinc-950 flex items-center justify-between gap-2 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="w-8 h-8 rounded-lg bg-sky-500/10 border border-sky-500/30 text-sky-400 flex items-center justify-center shrink-0">
+                <FileText className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-white leading-tight truncate">Vista previa del documento</p>
+                <p className="text-[10px] text-zinc-400 truncate">{versions.find(v => v.id === activeVersionId)?.name}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setIsMobilePreviewOpen(false)}
+              aria-label="Cerrar vista previa"
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+              <span>Cerrar</span>
+            </button>
+          </div>
+
+          {/* Tabs Antes / Después / Comparar */}
+          <div className="px-3 py-2 border-b border-zinc-800 bg-zinc-950/80 shrink-0">
+            <div className="flex bg-zinc-900 border border-zinc-800 p-1 rounded-xl gap-1">
+              <button
+                type="button"
+                onClick={() => setPreviewMode('original')}
+                className={`flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-bold rounded-lg transition cursor-pointer ${previewMode === 'original'
+                  ? 'bg-zinc-800 text-amber-400 border border-zinc-700/60 shadow'
+                  : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  }`}
+              >
+                <History className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Antes</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => hasChanges && setPreviewMode('adapted')}
+                disabled={!hasChanges}
+                className={`flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-bold rounded-lg transition ${!hasChanges
+                  ? 'opacity-40 cursor-not-allowed text-zinc-600 border border-transparent'
+                  : previewMode === 'adapted'
+                    ? 'bg-sky-950 text-sky-400 border border-sky-900/50 shadow cursor-pointer'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent cursor-pointer'
+                  }`}
+              >
+                {hasChanges ? <Sparkles className="w-3.5 h-3.5 shrink-0" /> : <Lock className="w-3.5 h-3.5 shrink-0" />}
+                <span className="truncate">Después</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => hasChanges && setPreviewMode('compare')}
+                disabled={!hasChanges}
+                className={`flex-1 flex items-center justify-center gap-1 px-2 py-1.5 text-[11px] font-bold rounded-lg transition ${!hasChanges
+                  ? 'opacity-40 cursor-not-allowed text-zinc-600 border border-transparent'
+                  : previewMode === 'compare'
+                    ? 'bg-zinc-800 text-teal-400 border border-zinc-700/60 shadow cursor-pointer'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent cursor-pointer'
+                  }`}
+              >
+                <GitCompare className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">Comparar</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Documento completo con scroll vertical */}
+          <div className="flex-1 overflow-y-auto overflow-x-hidden bg-[#0f0f12] py-3">
+            {previewMode === 'adapted' && (
+              <CvPreview
+                cvData={cvData}
+                highlightSection={null}
+                captureId="cv-capture-area-mobile"
+                templateType={activeTemplateType}
+                themeColors={themeColors}
+                experiencesOnFirstPage={experiencesOnFirstPage}
+                fontScale={fontScale}
+                spacingDensity={spacingDensity}
+                onLayoutStatusChange={setLayoutStatus}
+              />
+            )}
+
+            {previewMode === 'original' && (
+              <div className="relative pt-6">
+                <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 bg-amber-500/10 text-amber-400 text-[10px] font-bold px-3 py-1 rounded-full border border-amber-500/20 whitespace-nowrap flex items-center gap-1.5">
+                  <History className="w-3 h-3" />
+                  <span>CV original, antes de la adaptación</span>
+                </div>
+                <CvPreview
+                  cvData={getBaseTemplateData()}
+                  highlightSection={null}
+                  captureId="cv-capture-area-mobile-original"
+                  templateType={originalPreviewConfig.templateType}
+                  themeColors={originalPreviewConfig.themeColors}
+                  experiencesOnFirstPage={experiencesOnFirstPage}
+                  fontScale={fontScale}
+                  spacingDensity={spacingDensity}
+                />
+              </div>
+            )}
+
+            {previewMode === 'compare' && (
+              <div className="px-2 flex flex-col gap-8">
+                <div className="flex flex-col gap-2">
+                  <div className="self-start bg-zinc-900 text-zinc-200 text-[11px] font-bold px-3 py-1 rounded-full border border-zinc-700 flex items-center gap-1.5">
+                    <History className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Antes: Original</span>
+                  </div>
+                  <CvPreview
+                    cvData={getBaseTemplateData()}
+                    highlightSection={null}
+                    captureId="cv-capture-area-mobile-original"
+                    templateType={originalPreviewConfig.templateType}
+                    themeColors={originalPreviewConfig.themeColors}
+                    experiencesOnFirstPage={experiencesOnFirstPage}
+                    fontScale={fontScale}
+                    spacingDensity={spacingDensity}
+                  />
+                </div>
+                <div className="flex flex-col gap-2">
+                  <div className="self-start bg-sky-950 text-sky-300 text-[11px] font-bold px-3 py-1 rounded-full border border-sky-800/60 flex items-center gap-1.5">
+                    <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                    <span>Después: Adaptado</span>
+                  </div>
+                  <CvPreview
+                    cvData={cvData}
+                    highlightSection={null}
+                    captureId="cv-capture-area-mobile-adapted"
+                    templateType={activeTemplateType}
+                    themeColors={themeColors}
+                    experiencesOnFirstPage={experiencesOnFirstPage}
+                    fontScale={fontScale}
+                    spacingDensity={spacingDensity}
+                    onLayoutStatusChange={setLayoutStatus}
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Barra inferior de exportación */}
+          <div className="px-3 py-2.5 border-t border-zinc-800 bg-zinc-950 flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setIsMobilePreviewOpen(false);
+                setIsPrintPreviewModalOpen(true);
+              }}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold text-zinc-100 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 transition cursor-pointer"
+            >
+              <Printer className="w-4 h-4 text-sky-400 shrink-0" />
+              <span>Imprimir / PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleMainExportClick}
+              disabled={isGeneratingPdf}
+              className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:opacity-50 transition cursor-pointer"
+            >
+              <Download className="w-4 h-4 shrink-0" />
+              <span className="truncate">{preferredExportAction === 'vector_tab' ? 'PDF Vectorial' : 'Descargar PDF'}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Floating Status Toast for Exports & Diagnostics */}
       {exportToast && (

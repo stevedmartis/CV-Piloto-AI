@@ -1,0 +1,6 @@
+{
+  "name": "AgentCV Pro",
+  "description": "Herramienta interactiva para adaptar con Inteligencia Artificial y descargar currículums profesionales adaptados a ofertas laborales específicas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

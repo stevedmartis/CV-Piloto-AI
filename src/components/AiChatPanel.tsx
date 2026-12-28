@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { ChatMessage, CVData, ApiResponse } from '../types';
 import { ensureCvDataDefaults } from '../utils/cvHelper';
-import { Send, Sparkles, MessageSquare, MessageCircle, RefreshCw, AlertCircle, CornerUpLeft, Mic, MicOff, Sliders, AlertTriangle, CheckCircle, Upload, X } from 'lucide-react';
+import { Send, Sparkles, MessageSquare, MessageCircle, RefreshCw, AlertCircle, CornerUpLeft, Mic, MicOff, Sliders, AlertTriangle, CheckCircle, Upload } from 'lucide-react';
 import ReactMarkdown from 'react-markdown';
 
 interface AiChatPanelProps {
@@ -227,7 +227,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   const [pendingIdToRemove, setPendingIdToRemove] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const mobileTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const [mobileComposerOpen, setMobileComposerOpen] = useState(false);
+  const mobileComposerBoxRef = useRef<HTMLDivElement | null>(null);
 
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSupported, setRecordingSupported] = useState(true);
@@ -339,7 +339,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
       }
     });
-  }, [inputText, mobileComposerOpen]);
+  }, [inputText]);
 
   // Auto-scroll message list container to bottom, preventing the overall browser page from scrolling down/hijacking focus
   useEffect(() => {
@@ -351,15 +351,31 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     }
   }, [chatHistory, isLoading]);
 
-  // Cerrar la caja flotante móvil con Escape
+  // Publicar la altura del panel inferior de chat móvil para que el FAB de vista previa
+  // quede siempre justo encima de él cuando está visible (0 si está oculto).
   useEffect(() => {
-    if (!mobileComposerOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setMobileComposerOpen(false);
+    const updateHeightVar = () => {
+      const el = mobileComposerBoxRef.current;
+      // Distancia desde el borde inferior del viewport hasta el borde superior del panel
+      const topOffset = el && el.getClientRects().length > 0
+        ? Math.max(0, window.innerHeight - el.getBoundingClientRect().top)
+        : 0;
+      document.documentElement.style.setProperty('--mobile-chat-top-offset', `${Math.round(topOffset)}px`);
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [mobileComposerOpen]);
+    updateHeightVar();
+    const el = mobileComposerBoxRef.current;
+    let ro: ResizeObserver | null = null;
+    if (el && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateHeightVar);
+      ro.observe(el);
+    }
+    window.addEventListener('resize', updateHeightVar);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', updateHeightVar);
+      document.documentElement.style.removeProperty('--mobile-chat-top-offset');
+    };
+  }, []);
 
   // Loading text rotation
   useEffect(() => {
@@ -383,8 +399,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       setChatHistory((prev) => prev.filter((m) => m.id !== msgId));
       setInputText(text);
       if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-        setMobileComposerOpen(true);
-        setTimeout(() => mobileTextareaRef.current?.focus(), 120);
+        setTimeout(() => mobileTextareaRef.current?.focus(), 80);
       }
     }
   };
@@ -412,15 +427,11 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
     setShowCancelModal(false);
     setPendingTextToRestore('');
     setPendingIdToRemove('');
-    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
-      setMobileComposerOpen(true);
-    }
+
   };
 
   const sendInstruction = async (textToSend: string) => {
     if (!textToSend.trim() || isLoading) return;
-
-    setMobileComposerOpen(false);
     setError(null);
     setCurrentLoadingSteps(getDynamicLoadingSteps(textToSend));
     setLoadingTextIndex(0);
@@ -658,10 +669,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           <button
             type="button"
             disabled={isLoading}
-            onClick={() => {
-              if (isMobile) setMobileComposerOpen(false);
-              onOpenImportModal();
-            }}
+            onClick={onOpenImportModal}
             className="text-[10px] px-2.5 py-1 bg-sky-950/60 border border-sky-500/30 text-[#38BDF8] hover:bg-sky-900/60 hover:text-white rounded-full transition disabled:opacity-50 disabled:cursor-not-allowed shrink-0 cursor-pointer flex items-center gap-1 font-semibold"
             title="Cargar un nuevo CV (PDF / LinkedIn / JSON) para que la IA lo adapte"
           >
@@ -871,7 +879,7 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
       )}
 
       {/* Messages */}
-      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-4 pb-24 lg:pb-52 flex flex-col gap-4">
+      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto p-4 pb-5 lg:pb-52 flex flex-col gap-4">
         {chatHistory.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-6 my-auto gap-3">
             <div className="w-12 h-12 rounded-2xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-zinc-500 mb-1">
@@ -955,56 +963,18 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         {renderComposerBody(false)}
       </div>
 
-      {/* Mobile: botón flotante circular clásico (solo icono) + caja flotante con "describir" y presets */}
-      {mobileComposerOpen && (
-        <>
-          <div
-            className="fixed inset-0 z-[82] lg:hidden"
-            onClick={() => setMobileComposerOpen(false)}
-            aria-hidden="true"
-          />
-          <div
-            role="dialog"
-            aria-label="Escribir al asistente IA"
-            className="fixed left-3 right-3 bottom-[5.5rem] z-[84] lg:hidden bg-[#121214] border border-zinc-700/80 rounded-2xl shadow-2xl shadow-black/70 p-3 flex flex-col gap-3 max-h-[62dvh] overflow-y-auto animate-in fade-in slide-in-from-bottom-4 duration-200"
-          >
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-zinc-800/80">
-              <div className="flex items-center gap-2 min-w-0">
-                <MessageCircle className="w-4 h-4 text-sky-400 shrink-0" />
-                <span className="text-xs font-bold text-white truncate">Describir cambios o pegar oferta</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setMobileComposerOpen(false)}
-                className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition cursor-pointer shrink-0"
-                aria-label="Cerrar opciones del chat"
-                title="Cerrar"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {renderComposerBody(true)}
-          </div>
-        </>
-      )}
-
-      <button
-        type="button"
-        onClick={() => setMobileComposerOpen(prev => !prev)}
-        aria-label={mobileComposerOpen ? 'Cerrar opciones del asistente' : 'Abrir chat para describir cambios'}
-        title={mobileComposerOpen ? 'Cerrar chat' : 'Chat IA: describir cambios'}
-        aria-expanded={mobileComposerOpen}
-        className="fixed bottom-5 right-5 z-[86] lg:hidden h-14 w-14 rounded-full bg-gradient-to-br from-sky-500 to-blue-600 text-white shadow-xl shadow-sky-500/30 border border-sky-400/40 flex items-center justify-center active:scale-95 transition cursor-pointer"
+      {/* Mobile: panel de chat siempre abierto y anclado abajo (bottom) en Asistente IA */}
+      <div
+        ref={mobileComposerBoxRef}
+        data-mobile-chat-composer="true"
+        className="lg:hidden bg-[#121214] px-3 pt-2.5 pb-3 border-t border-zinc-800/80 flex flex-col gap-2.5 shrink-0 shadow-[0_-6px_24px_rgba(0,0,0,0.45)]"
       >
-        {mobileComposerOpen ? (
-          <X className="w-6 h-6" />
-        ) : (
-          <MessageCircle className="w-6 h-6" />
-        )}
-        {isLoading && !mobileComposerOpen && (
-          <span className="absolute top-0.5 right-0.5 w-3 h-3 rounded-full bg-emerald-400 ring-2 ring-sky-600 animate-pulse" />
-        )}
-      </button>
+        <div className="flex items-center gap-1.5 min-w-0">
+          <MessageCircle className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+          <span className="text-[11px] font-bold text-zinc-200 truncate">Describir cambios o pegar oferta</span>
+        </div>
+        {renderComposerBody(true)}
+      </div>
 
     </div>
   );

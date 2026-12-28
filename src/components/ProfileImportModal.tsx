@@ -1006,14 +1006,6 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
                       : 'Conserva el contenido exacto de tu PDF para una edición directa y rápida.'}
                   </p>
 
-                  <button
-                    type="button"
-                    onClick={() => setShowAtsInfo(true)}
-                    className="mx-auto inline-flex items-center gap-1.5 text-[11px] font-semibold text-sky-400 hover:text-sky-300 hover:underline cursor-pointer"
-                  >
-                    <Info className="w-3.5 h-3.5" />
-                    <span>¿Qué son los filtros ATS y cómo mejoramos tu CV?</span>
-                  </button>
                 </div>
               ) : null}
 
@@ -1690,15 +1682,6 @@ export const ProfileImportModal: React.FC<ProfileImportModalProps> = ({
                     <span className="text-base sm:text-lg font-bold text-white tabular-nums leading-none">
                       {uploadProgress}%
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setShowAtsInfo(true)}
-                      className="p-0.5 text-sky-400 hover:text-sky-300 transition cursor-pointer"
-                      title="¿Qué estamos haciendo con tu CV? Filtros ATS"
-                      aria-label="Información sobre el análisis ATS en curso"
-                    >
-                      <Info className="w-4 h-4" />
-                    </button>
                   </div>
                 </div>
 

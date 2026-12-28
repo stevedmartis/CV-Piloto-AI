@@ -3964,10 +3964,10 @@ export default function App() {
             </div>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <span className="text-sm sm:text-base font-semibold tracking-tight text-white truncate min-w-0">
+                <span className="hidden sm:inline text-sm sm:text-base font-semibold tracking-tight text-white truncate min-w-0">
                   CVpiloto
                 </span>
-                <span className={`hidden min-[380px]:inline-block text-[10px] font-bold px-2 py-0.5 rounded-full border truncate shrink-0 ${versions.find(v => v.id === activeVersionId)?.templateType === 'fotografico'
+                <span className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full border truncate shrink-0 ${versions.find(v => v.id === activeVersionId)?.templateType === 'fotografico'
                   ? 'bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20'
                   : 'bg-sky-500/10 text-[#38BDF8] border-sky-500/20'
                   }`}>
@@ -4147,7 +4147,7 @@ export default function App() {
       <main className="flex-1 max-w-7xl w-full mx-auto p-3 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-6 lg:h-[calc(100vh-76px)] lg:overflow-hidden">
 
         {/* Left Side: Editor Panels (40% width) */}
-        <div className="lg:col-span-5 flex flex-col h-[calc(100dvh-92px)] min-h-[420px] sm:h-[calc(100dvh-112px)] lg:h-full bg-zinc-900/40 lg:backdrop-blur-md rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
+        <div className="lg:col-span-5 flex flex-col h-[calc(100dvh-80px)] min-h-[420px] sm:h-[calc(100dvh-96px)] lg:h-full bg-zinc-900/40 lg:backdrop-blur-md rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
 
           {/* Tabs header */}
           <div className="flex bg-zinc-950/70 border-b border-zinc-800/80 p-1.5 sm:p-2 shrink-0 gap-1">
@@ -4427,7 +4427,8 @@ export default function App() {
           onClick={() => setIsMobilePreviewOpen(true)}
           aria-label="Ver vista previa del documento"
           title="Ver vista previa del documento"
-          className="fixed bottom-[5.5rem] right-5 z-[80] lg:hidden h-14 w-14 rounded-full bg-zinc-900 border border-sky-500/60 text-sky-300 shadow-xl shadow-black/60 flex items-center justify-center active:scale-95 transition cursor-pointer hover:bg-zinc-800"
+          style={{ bottom: 'calc(var(--mobile-chat-top-offset, 0px) + 12px)' }}
+          className="fixed right-5 z-[80] lg:hidden h-14 w-14 rounded-full bg-zinc-900 border border-sky-500/60 text-sky-300 shadow-xl shadow-black/60 flex items-center justify-center active:scale-95 transition cursor-pointer hover:bg-zinc-800"
         >
           <Eye className="w-6 h-6" />
         </button>

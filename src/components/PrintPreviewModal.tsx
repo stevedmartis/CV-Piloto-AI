@@ -173,25 +173,26 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             </button>
           </div>
 
-          {/* Direct PDF Download Button */}
+          {/* Direct PDF Download Button: único botón en móvil; secundario en escritorio */}
           <button
             onClick={onDownloadPdf}
             disabled={isGeneratingPdf}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 hover:text-white border border-zinc-700 rounded-xl transition shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap"
+            className={`${isDesktopPreview ? 'flex-none' : 'hidden'} flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-zinc-200 bg-zinc-800 hover:bg-zinc-700 hover:text-white border border-zinc-700 rounded-xl transition shadow-sm cursor-pointer disabled:opacity-50 whitespace-nowrap`}
             title="Descargar archivo PDF directo"
           >
             <Download className="w-4 h-4 text-emerald-400 shrink-0" />
             <span>{isGeneratingPdf ? 'Generando...' : 'Descargar PDF'}</span>
           </button>
 
-          {/* Vector Save / Print Button (Opens dedicated tab with native browser print dialog) */}
+          {/* Botón principal: en móvil descarga directa sin diálogo de impresión (evita páginas blancas); en escritorio vectorial */}
           <button
-            onClick={onOpenNewTab}
-            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 rounded-xl transition shadow-lg shadow-sky-500/20 cursor-pointer whitespace-nowrap"
-            title="Abrir cuadro de diálogo del navegador para Guardar como PDF vectorial"
+            onClick={isDesktopPreview ? onOpenNewTab : onDownloadPdf}
+            disabled={isGeneratingPdf}
+            className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-3 sm:px-4 py-2 text-xs font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-600 hover:to-blue-700 disabled:opacity-50 rounded-xl transition shadow-lg shadow-sky-500/20 cursor-pointer whitespace-nowrap"
+            title={isDesktopPreview ? 'Abrir cuadro de diálogo del navegador para Guardar como PDF vectorial' : 'Descargar PDF directo con el diseño exacto de la app'}
           >
-            <Printer className="w-4 h-4 shrink-0" />
-            <span>Guardar como PDF</span>
+            {isDesktopPreview ? <Printer className="w-4 h-4 shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
+            <span>{isGeneratingPdf ? 'Generando PDF...' : (isDesktopPreview ? 'Guardar como PDF' : 'Descargar PDF')}</span>
           </button>
 
           {/* Standalone Tab Button */}
@@ -220,7 +221,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         <div className="flex items-center gap-2 min-w-0">
           <Info className="w-4 h-4 text-sky-400 shrink-0" />
           <span className="leading-snug sm:hidden">
-            Activa <strong className="text-white">Gráficos de fondo</strong>. Cada hoja ya cabe entera sin cortarse.
+            Se descarga el PDF directo con el diseño exacto de la app: <strong className="text-white">sin páginas blancas ni cortes</strong>.
           </span>
           <span className="hidden sm:inline truncate">
             <strong className="text-white">Para un guardado perfecto:</strong> Activa <strong>"Gráficos en segundo plano"</strong>. Con <strong>Márgenes: "Ninguno"</strong> aprovechas toda la hoja (en iOS cada página ya está adaptada para no partirse aunque el sistema ponga márgenes).
@@ -228,7 +229,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
         </div>
         <div className="hidden md:flex items-center gap-3 shrink-0 text-[11px] font-medium text-sky-400">
           <span className="flex items-center gap-1">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Texto 100% Vectorial / ATS
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> {isDesktopPreview ? 'Texto 100% Vectorial / ATS' : 'Diseño 1:1 con la app'}
           </span>
           <span className="flex items-center gap-1">
             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" /> Márgenes exactos a 0mm

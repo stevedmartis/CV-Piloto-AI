@@ -1464,6 +1464,16 @@ export default function App() {
   //  - `zoom` en la página lógica dentro de una hoja fija de 202 × 250 mm que cabe en el área
   //    imprimible de iOS incluso cuando ignora @page (evita páginas desbordadas o en blanco).
   //  - La vista previa en pantalla del popup escala solo con variable CSS --screen-zoom.
+  // En iOS/iPadOS/Android y móviles (<1024 px) el diálogo de impresión del navegador usa
+  // WebKit, que ignora @page y fragmenta las hojas creando páginas blancas intercaladas.
+  // En esos dispositivos generamos el PDF directo con jsPDF (1 página lógica = 1 hoja PDF).
+  const isMobilePdfDevice = (): boolean => {
+    if (typeof window === 'undefined') return false;
+    const ua = navigator.userAgent || '';
+    const isIpadDesktopUA = /Macintosh/i.test(ua) && (navigator.maxTouchPoints || 0) > 1;
+    return window.innerWidth < 1024 || /iPhone|iPad|iPod|Android/i.test(ua) || isIpadDesktopUA;
+  };
+
   const buildVectorPrintHtml = (
     headContent: string,
     docTitle: string,
@@ -1708,6 +1718,11 @@ export default function App() {
 
   // Open clean printable document in new tab (bypasses iframe restrictions)
   const handleOpenInNewTab = async (customHtml?: string, title?: string) => {
+    if (!customHtml && isMobilePdfDevice()) {
+      logExport('Generando PDF directo adaptado a móvil (sin páginas extra ni cortes)...', 'info');
+      await handleDownloadPdf();
+      return;
+    }
     logExport('Abriendo CV en nueva pestaña para guardar como PDF...', 'info');
     // Open the tab synchronously inside the user gesture so mobile browsers don't block it
     const exportWindow = window.open('', '_blank');

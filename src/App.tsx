@@ -2353,7 +2353,7 @@ export default function App() {
         } : v));
         setCvData(sanitized);
         setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
-        setActiveTab('editor');
+        setActiveTab('document');
       } else {
         const newId = `cv-${Date.now()}`;
         const newVersion: CVVersion = {
@@ -2371,7 +2371,7 @@ export default function App() {
         setActiveVersionId(newId);
         setCvData(sanitized);
         setPreviewMode(wasAdaptedFromUpload ? 'adapted' : 'original');
-        setActiveTab('editor');
+        setActiveTab('document');
       }
     } else if (mode === 'open_assistant') {
       if (activeVersionId) {
@@ -2525,7 +2525,7 @@ export default function App() {
     setVersions(prev => [...prev, newVersion]);
     setActiveVersionId(newId);
     setCvData(EMPTY_CV_DATA);
-    setActiveTab('editor');
+    setActiveTab('document');
   };
 
   const handleCreateDemoCv = () => {
@@ -2547,7 +2547,7 @@ export default function App() {
     setVersions(prev => [...prev, newVersion]);
     setActiveVersionId(newId);
     setCvData(DEFAULT_CV);
-    setActiveTab('editor');
+    setActiveTab('document');
   };
 
   if (activeVersionId === null) {
@@ -2947,7 +2947,7 @@ export default function App() {
               return (
                 <div
                   key={v.id}
-                  onClick={() => setActiveVersionId(v.id)}
+                  onClick={() => { setActiveTab('document'); setActiveVersionId(v.id); }}
                   className="bg-zinc-900/40 hover:bg-zinc-900/80 border border-zinc-800/80 hover:border-sky-500/40 rounded-2xl p-5 flex flex-col justify-between min-h-[260px] cursor-pointer hover:shadow-xl hover:shadow-sky-500/5 hover:-translate-y-1 transition-all duration-300 group"
                 >
                   <div>
@@ -4269,7 +4269,7 @@ export default function App() {
 
         <div className="flex-1 min-h-0 w-full flex flex-col bg-[#0f0f12] rounded-2xl border border-zinc-800/80 shadow-2xl overflow-hidden no-print">
 
-          {/* Tabs principales: Documento / Formulario / Diseño */}
+          {/* Tabs principales: Documento / Diseño / Formulario */}
           <div className="flex items-center bg-zinc-950/70 border-b border-zinc-800/80 p-1.5 sm:p-2 shrink-0 gap-1.5 sm:gap-2">
             <div className="flex flex-1 items-center gap-1">
               <button
@@ -4282,20 +4282,6 @@ export default function App() {
               >
                 <FileText className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'document' ? 'text-sky-400' : ''}`} />
                 <span className="truncate">Documento</span>
-              </button>
-              <button
-                onClick={() => setActiveTab('editor')}
-                disabled={isAiLoading}
-                className={`flex-1 sm:flex-none sm:px-6 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition ${isAiLoading
-                  ? 'opacity-40 cursor-not-allowed text-zinc-500'
-                  : activeTab === 'editor'
-                    ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
-                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
-                  } cursor-pointer`}
-                title={isAiLoading ? "Desactivado mientras la IA procesa tu solicitud" : undefined}
-              >
-                {isAiLoading ? <Lock className="w-3.5 h-3.5 shrink-0" /> : <Code className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'editor' ? 'text-sky-400' : ''}`} />}
-                <span className="truncate">Formulario</span>
               </button>
               <button
                 onClick={() => setActiveTab('design')}
@@ -4311,9 +4297,23 @@ export default function App() {
                 <Palette className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'design' ? 'text-sky-400' : ''}`} />
                 <span className="truncate">Diseño</span>
               </button>
+              <button
+                onClick={() => setActiveTab('editor')}
+                disabled={isAiLoading}
+                className={`flex-1 sm:flex-none sm:px-6 flex items-center justify-center gap-1.5 sm:gap-2 py-2 sm:py-2.5 rounded-xl text-xs font-bold transition ${isAiLoading
+                  ? 'opacity-40 cursor-not-allowed text-zinc-500'
+                  : activeTab === 'editor'
+                    ? 'bg-zinc-800/90 text-white shadow-sm border border-zinc-700/60'
+                    : 'text-zinc-400 hover:text-zinc-200 border border-transparent'
+                  } cursor-pointer`}
+                title={isAiLoading ? "Desactivado mientras la IA procesa tu solicitud" : undefined}
+              >
+                {isAiLoading ? <Lock className="w-3.5 h-3.5 shrink-0" /> : <Code className={`w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0 ${activeTab === 'editor' ? 'text-sky-400' : ''}`} />}
+                <span className="truncate">Formulario</span>
+              </button>
             </div>
 
-            {/* Acceso directo al Asistente IA (además del botón circular inferior) */}
+                        {/* Acceso directo al Asistente IA (además del botón circular inferior) */}
             <button
               type="button"
               onClick={() => setIsAssistantOpen(true)}

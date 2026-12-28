@@ -33,6 +33,9 @@ interface AiChatPanelProps {
   onAutoDistributeChange?: (val: boolean) => void;
   onOpenImportModal?: () => void;
   onClose?: () => void;
+  onBeforeApplyAiCv?: (nextCvData: CVData, instruction: string) => void;
+  autoFocusInput?: boolean;
+  sessionNotice?: { text: string; tone: 'info' | 'success' } | null;
 }
 
 const PRESET_INSTRUCTIONS = [
@@ -204,7 +207,10 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   layoutStatus,
   onAutoDistributeChange,
   onOpenImportModal,
-  onClose
+  onClose,
+  onBeforeApplyAiCv,
+  autoFocusInput,
+  sessionNotice
 }) => {
   const [inputText, setInputText] = useState(() => {
     return localStorage.getItem('ai_chat_input_text') || '';
@@ -330,6 +336,13 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
   useEffect(() => {
     localStorage.setItem('ai_chat_input_text', inputText);
   }, [inputText]);
+
+  // Enfoque automático al abrir el panel para pegar la oferta de inmediato
+  useEffect(() => {
+    if (!autoFocusInput) return;
+    const t = window.setTimeout(() => textareaRef.current?.focus(), 260);
+    return () => window.clearTimeout(t);
+  }, [autoFocusInput]);
 
   // Auto-resize textarea height as content changes
   useEffect(() => {
@@ -520,7 +533,12 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
         }
       };
 
-      setCvData(ensureCvDataDefaults(resolvedCvData));
+      const sanitizedResultCv = ensureCvDataDefaults(resolvedCvData);
+      // Permite a App crear/registrar una nueva versión (sin pisar la base) antes de pintar los cambios
+      if (onBeforeApplyAiCv) {
+        onBeforeApplyAiCv(sanitizedResultCv, textToSend);
+      }
+      setCvData(sanitizedResultCv);
 
       // Re-enable auto-distribution for the newly adapted CV content
       if (onAutoDistributeChange) {
@@ -674,6 +692,18 @@ export const AiChatPanel: React.FC<AiChatPanelProps> = ({
           )}
         </div>
       </div>
+
+      {sessionNotice && (
+        <div className={`px-3.5 py-2.5 text-[11px] leading-snug border-b flex items-start gap-2 shrink-0 ${sessionNotice.tone === 'success'
+          ? 'bg-emerald-950/35 border-emerald-500/25 text-emerald-300'
+          : 'bg-sky-950/35 border-sky-500/25 text-sky-200'
+          }`}>
+          {sessionNotice.tone === 'success'
+            ? <CheckCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
+            : <Sparkles className="w-3.5 h-3.5 shrink-0 mt-0.5 text-sky-400" />}
+          <span>{sessionNotice.text}</span>
+        </div>
+      )}
 
       {/* Monitor de Distribución/Capacidad de Página 1 - SÓLO SE MUESTRA SI ALCANZA 99% O MÁS O HAY DESBORDAMIENTO */}
       {layoutStatus && (layoutStatus.page1FillPercent >= 99 || layoutStatus.page1OverflowPx > 0 || (layoutStatus.sidebarOverflowPx !== undefined && layoutStatus.sidebarOverflowPx > 5)) && (

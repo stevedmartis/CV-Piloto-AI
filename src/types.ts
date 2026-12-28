@@ -73,6 +73,10 @@ export interface CVVersion {
   originalData?: CVData;
   /** true cuando la versión proviene de subir un CV y adaptarlo/plantillarlo. */
   adaptedFromOriginal?: boolean;
+  /** true en la versión base mejorada de referencia desde la que se generan versiones por oferta. */
+  isBase?: boolean;
+  /** Borrador de sesión "Nueva versión": se confirma cuando la IA aplica cambios o se descarta al volver. */
+  isDraft?: boolean;
   /** Paleta propia de la versión; si falta se usa la paleta nativa de la plantilla. */
   themeColors?: ThemeColors;
   chatHistory: ChatMessage[];

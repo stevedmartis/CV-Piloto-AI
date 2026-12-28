@@ -247,12 +247,16 @@ export default function App() {
   const [isAssistantOpen, setIsAssistantOpen] = useState<boolean>(
     () => typeof window !== 'undefined' && window.innerWidth >= 1024
   );
+  const [chatAutoFocus, setChatAutoFocus] = useState(false);
+  const [committedSessionVersionId, setCommittedSessionVersionId] = useState<string | null>(null);
+  const draftBaseSnapshotRef = useRef<CVData | null>(null);
 
   useEffect(() => {
     if (!isAssistantOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isImportModalOpen && !isPrintPreviewModalOpen) {
         setIsAssistantOpen(false);
+        setChatAutoFocus(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -337,6 +341,7 @@ export default function App() {
         return v;
       });
 
+      list = list.filter(v => !v.isDraft);
       localStorage.setItem('cv_expert_versions', JSON.stringify(list));
       return list;
     } catch (e) {
@@ -362,7 +367,7 @@ export default function App() {
             const isBlank = (!data.personalInfo?.name || data.personalInfo.name.trim() === '' || v.name.includes('en Blanco') || v.name.includes('Blank') || v.name.includes('en blanco')) &&
               (!data.experience || data.experience.length === 0) &&
               (!data.skills || data.skills.length === 0);
-            return !isBlank;
+            return !isBlank && !v.isDraft;
           });
           if (filteredList.some((v: any) => v.id === savedActiveId)) {
             return savedActiveId;
@@ -789,7 +794,7 @@ export default function App() {
   const { filteredVersions, isSearchActive, totalMatchesCount } = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
 
-    let processed = sortedVersions.map(v => {
+    let processed = sortedVersions.filter(v => !v.isDraft).map(v => {
       const matchInfo = getVersionSearchMatch(v, q);
       return {
         version: v,
@@ -845,8 +850,14 @@ export default function App() {
     }
   }, [createModalStep, isCreateModalOpen]);
 
+  const skipLoadForVersionIdRef = useRef<string | null>(null);
+
   // Load active version data into editing context when selection changes
   useEffect(() => {
+    if (skipLoadForVersionIdRef.current === activeVersionId) {
+      skipLoadForVersionIdRef.current = null;
+      return;
+    }
     if (activeVersionId) {
       const active = versions.find(v => v.id === activeVersionId);
       if (active) {
@@ -1909,6 +1920,8 @@ export default function App() {
       ...source,
       id: `cv-${Date.now()}-${Math.random().toString(36).substr(2, 5)}`,
       name: `${source.name} (Copia)`,
+      isBase: false,
+      isDraft: false,
       lastModified: new Date().toISOString(),
       data: cloneCvData(source.data),
       originalData: source.originalData ? cloneCvData(source.originalData) : undefined,
@@ -1970,6 +1983,168 @@ export default function App() {
       return v;
     }));
     setEditingCvId(null);
+  };
+
+  // Devuelve la versión base mejorada de referencia para crear nuevas versiones por oferta:
+  // 1) la marcada isBase; 2) la primera versión generada tras subir el CV; 3) la más reciente.
+  const getPreferredBaseVersion = (list: CVVersion[]): CVVersion | undefined => {
+    const nonDrafts = list.filter(v => !v.isDraft);
+    if (nonDrafts.length === 0) return undefined;
+    const flagged = nonDrafts.find(v => v.isBase);
+    if (flagged) return flagged;
+    if (masterProfile?.personalInfo?.name) return nonDrafts[0];
+    return nonDrafts.slice().sort((a, b) => {
+      const tA = a.lastModified ? new Date(a.lastModified).getTime() : 0;
+      const tB = b.lastModified ? new Date(b.lastModified).getTime() : 0;
+      return tB - tA;
+    })[0];
+  };
+
+  // Flujo principal "Crear nueva versión": abre el editor con el documento de la versión base
+  // y el Asistente IA abierto y enfocado para pegar la oferta. No toca la versión base:
+  // trabaja sobre un borrador independiente que se registra en el panel cuando la IA aplica cambios.
+  const handleStartNewVersionWithAi = () => {
+    const nonDrafts = versions.filter(v => !v.isDraft);
+    const baseVersion = getPreferredBaseVersion(nonDrafts);
+    const baseData = baseVersion
+      ? ensureCvDataDefaults(cloneCvData(baseVersion.data))
+      : (masterProfile ? ensureCvDataDefaults(cloneCvData(masterProfile)) : cloneCvData(DEFAULT_CV));
+
+    const tplType: CVVersion['templateType'] = baseVersion?.templateType || 'ejecutivo';
+    const palette: ThemeColors = baseVersion?.themeColors
+      ? { ...baseVersion.themeColors }
+      : getTemplateDefaultTheme(tplType);
+
+    const draftId = `cv-${Date.now()}`;
+    draftBaseSnapshotRef.current = cloneCvData(baseData);
+
+    const draftVersion: CVVersion = {
+      id: draftId,
+      name: 'Nueva versión · borrador IA',
+      lastModified: new Date().toISOString(),
+      data: cloneCvData(baseData),
+      originalData: baseVersion?.originalData ? cloneCvData(baseVersion.originalData) : cloneCvData(baseData),
+      adaptedFromOriginal: baseVersion?.adaptedFromOriginal || false,
+      themeColors: palette,
+      chatHistory: [],
+      templateType: tplType,
+      isBase: false,
+      isDraft: true
+    };
+
+    applyThemePalette(palette);
+    setVersions(prev => [...prev.filter(v => !v.isDraft), draftVersion]);
+    setActiveVersionId(draftId);
+    setCvData(cloneCvData(baseData));
+    setChatHistory([]);
+    setCommittedSessionVersionId(null);
+    setActiveTab('document');
+    setPreviewMode('adapted');
+    setIsCreateModalOpen(false);
+    setIsAssistantOpen(true);
+    setChatAutoFocus(true);
+  };
+
+  // Volver al dashboard descartando borradores que nunca recibieron cambios de la IA
+  const handleGoToDashboard = () => {
+    const baseSnap = draftBaseSnapshotRef.current;
+    let changed = false;
+    const cleaned: CVVersion[] = [];
+    for (const v of versions) {
+      if (!v.isDraft) {
+        cleaned.push(v);
+        continue;
+      }
+      changed = true;
+      const unchanged = baseSnap && JSON.stringify(v.data) === JSON.stringify(baseSnap);
+      if (unchanged && (!v.chatHistory || v.chatHistory.length === 0)) {
+        continue; // Borrador sin uso: se descarta
+      }
+      // Borrador con cambios manuales o chat: se conserva como versión normal en el panel
+      cleaned.push({
+        ...v,
+        isDraft: false,
+        name: v.name.includes('borrador') ? `CV adaptado · ${v.data.personalInfo?.title || 'Versión'}` : v.name
+      });
+    }
+    if (changed) {
+      setVersions(cleaned);
+    }
+    draftBaseSnapshotRef.current = null;
+    setActiveVersionId(null);
+    setIsAssistantOpen(false);
+    setChatAutoFocus(false);
+    setCommittedSessionVersionId(null);
+  };
+
+  const handleCloseAssistant = () => {
+    setIsAssistantOpen(false);
+    setChatAutoFocus(false);
+  };
+
+  const handleSetBaseVersion = (id: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setVersions(prev => prev.map(v => ({ ...v, isBase: v.id === id ? true : false })));
+    logExport('Versión base actualizada. Las nuevas adaptaciones partirán de esta.', 'success');
+  };
+
+  // Se ejecuta justo antes de aplicar al documento los cambios devueltos por la IA:
+  // - En un borrador de "Crear nueva versión": lo confirma como nueva versión registrada (1 por oferta).
+  // - Si el usuario está sobre la versión base: crea una versión derivada para no modificar la base.
+  // - En otras versiones existentes: mantiene la iteración sobre esa versión.
+  const handleBeforeApplyAiCv = (nextCvData: CVData, _instruction: string) => {
+    const active = versions.find(v => v.id === activeVersionId);
+
+    const buildTailoredName = (): string => {
+      const rawTitle = (nextCvData.personalInfo?.title || 'Adaptación IA').replace(/\s+/g, ' ').trim();
+      const shortTitle = rawTitle.length > 46 ? `${rawTitle.slice(0, 45).trim()}…` : rawTitle;
+      const firstName = (nextCvData.personalInfo?.name || '').trim().split(' ')[0];
+      return `${firstName ? `CV ${firstName}` : 'CV'} · ${shortTitle}`;
+    };
+
+    if (active && active.isDraft) {
+      let newName = buildTailoredName();
+      if (versions.some(v => v.id !== active.id && v.name === newName)) {
+        newName = `${newName} · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+      }
+      setVersions(prev => prev.map(v => v.id === active.id ? {
+        ...v,
+        name: newName,
+        isDraft: false,
+        data: nextCvData,
+        lastModified: new Date().toISOString()
+      } : v));
+      draftBaseSnapshotRef.current = null;
+      setCommittedSessionVersionId(active.id);
+      setPreviewMode('adapted');
+      setActiveTab('document');
+      logExport('Nueva versión creada y registrada en tu panel de versiones.', 'success');
+      return;
+    }
+
+    if (active && active.isBase) {
+      const newId = `cv-${Date.now()}`;
+      const newVersion: CVVersion = {
+        id: newId,
+        name: buildTailoredName(),
+        lastModified: new Date().toISOString(),
+        data: nextCvData,
+        originalData: cloneCvData(active.data),
+        adaptedFromOriginal: false,
+        themeColors: active.themeColors ? { ...active.themeColors } : { ...themeColors },
+        chatHistory: [...chatHistory],
+        templateType: active.templateType,
+        isBase: false,
+        isDraft: false
+      };
+      skipLoadForVersionIdRef.current = newId;
+      setVersions(prev => [...prev.filter(v => !v.isDraft), newVersion]);
+      setActiveVersionId(newId);
+      setCommittedSessionVersionId(newId);
+      setPreviewMode('adapted');
+      setActiveTab('document');
+      logExport('Se creó una nueva versión desde tu CV base (la versión base no se modificó).', 'success');
+    }
   };
 
   // Create a brand new CV from a template, blank canvas, or file import
@@ -2229,6 +2404,19 @@ export default function App() {
       const candName = sanitized.personalInfo.name ? `CV ${sanitized.personalInfo.name}` : 'Nuevo Currículum Base';
       handleCreateNewVersion(candName, chosenTemplate, sanitized, wasAdaptedFromUpload ? originalSnapshot : undefined, wasAdaptedFromUpload);
     }
+
+    // Marcar la primera versión optimizada tras subir el CV como versión base (si aún no hay una).
+    if (mode === 'save_master') {
+      setVersions(prev => {
+        if (prev.some(v => v.isBase && !v.isDraft)) return prev;
+        const nonDrafts = prev.filter(v => !v.isDraft);
+        if (nonDrafts.length === 0) return prev;
+        const targetId = activeVersionId && nonDrafts.some(v => v.id === activeVersionId)
+          ? activeVersionId
+          : nonDrafts[nonDrafts.length - 1].id;
+        return prev.map(v => ({ ...v, isBase: v.id === targetId }));
+      });
+    }
   };
 
   const handleClearMasterProfile = () => {
@@ -2417,13 +2605,13 @@ export default function App() {
             </div>
 
             {/* Header Action Buttons */}
-            <div className="flex items-center flex-wrap gap-2.5 w-full md:w-auto justify-end">
+            <div className="flex items-center flex-nowrap gap-2 w-full md:w-auto justify-start md:justify-end">
               <button
                 onClick={() => {
                   setImportModalPathway('upload_and_transform');
                   setIsImportModalOpen(true);
                 }}
-                className="flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold text-zinc-100 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-sky-500/30 hover:border-sky-500/60 rounded-xl transition shadow-sm cursor-pointer"
+                className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-2.5 sm:px-4 py-2.5 text-[11px] sm:text-xs font-semibold text-zinc-100 hover:text-white bg-zinc-900 hover:bg-zinc-800 border border-sky-500/30 hover:border-sky-500/60 rounded-xl transition shadow-sm cursor-pointer whitespace-nowrap"
                 title="Sube tu CV en PDF, LinkedIn o archivo JSON para crear una nueva versión, editarlo manualmente o usar el Asistente IA"
               >
                 <Upload className="w-4 h-4 text-[#38BDF8]" />
@@ -2431,11 +2619,22 @@ export default function App() {
               </button>
 
               <button
-                onClick={handleOpenCreateModal}
-                className="flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-white bg-[#0284C7] hover:bg-sky-600 rounded-xl shadow-lg shadow-sky-500/20 hover:shadow-sky-500/35 transition duration-200 shrink-0 cursor-pointer"
+                onClick={handleStartNewVersionWithAi}
+                className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-2.5 sm:px-5 py-2.5 text-[11px] sm:text-xs font-semibold text-white bg-[#0284C7] hover:bg-sky-600 rounded-xl shadow-lg shadow-sky-500/20 hover:shadow-sky-500/35 transition duration-200 shrink-0 cursor-pointer whitespace-nowrap"
+                title="Partir de tu CV base y adaptarlo a una oferta con el Asistente IA"
               >
-                <Plus className="w-4 h-4" />
-                <span>Nuevo Currículum</span>
+                <Sparkles className="w-4 h-4" />
+                <span>Crear nueva versión</span>
+              </button>
+
+              <button
+                onClick={handleOpenCreateModal}
+                className="flex items-center justify-center gap-2 px-2.5 sm:px-3.5 py-2.5 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900 hover:bg-zinc-800 rounded-xl border border-zinc-700/80 transition shrink-0 cursor-pointer"
+                title="Crear un currículum eligiendo plantilla o desde cero"
+                aria-label="Desde plantilla o en blanco"
+              >
+                <LayoutTemplate className="w-4 h-4 text-zinc-400" />
+                <span className="hidden sm:inline">Desde plantilla</span>
               </button>
             </div>
           </div>
@@ -2443,6 +2642,56 @@ export default function App() {
 
         {/* ─── MAIN PANEL / MANTENEDOR ─── */}
         <main className="flex-1 max-w-7xl w-full mx-auto p-4 sm:p-6 md:p-8 z-10">
+
+          {/* Hero principal: Crear nueva versión directo con Asistente IA (primera card visible al entrar) */}
+          <div
+            id="create-version-hero-card"
+            onClick={handleStartNewVersionWithAi}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleStartNewVersionWithAi(); } }}
+            className="mb-6 p-5 sm:p-7 rounded-2xl border border-sky-500/50 bg-gradient-to-br from-sky-950/55 via-zinc-900/75 to-blue-950/35 hover:border-sky-400/80 transition-all duration-300 cursor-pointer shadow-xl shadow-sky-500/10 hover:shadow-sky-500/20 relative overflow-hidden group"
+          >
+            <div className="absolute -top-16 -right-12 w-64 h-64 rounded-full bg-sky-500/10 blur-3xl pointer-events-none" />
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 relative z-10">
+              <div className="flex items-start gap-4">
+                <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 flex items-center justify-center text-white shadow-lg shadow-sky-500/30 shrink-0 group-hover:scale-105 transition-transform duration-300">
+                  <Sparkles className="w-7 h-7 sm:w-8 sm:h-8" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-xl sm:text-2xl font-extrabold text-white tracking-tight">Crear nueva versión</h2>
+                    <span className="text-[10px] font-bold uppercase tracking-wider bg-sky-500/15 text-sky-300 border border-sky-500/30 px-2 py-0.5 rounded-full">
+                      Con Asistente IA
+                    </span>
+                  </div>
+                  <p className="text-xs sm:text-sm text-zinc-300 mt-1.5 leading-relaxed max-w-2xl">
+                    Parte de tu <strong className="text-white">CV base mejorado</strong> y pega la oferta laboral directamente. La IA adapta el documento frente a ti y la nueva versión queda registrada en tu panel sin tocar la base.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); handleStartNewVersionWithAi(); }}
+                  className="flex items-center justify-center gap-2 px-5 py-3 rounded-xl text-xs sm:text-sm font-bold text-white bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 shadow-lg shadow-sky-500/30 transition cursor-pointer whitespace-nowrap"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>Abrir chat con mi CV base</span>
+                  <ChevronRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => { e.stopPropagation(); handleOpenCreateModal(); }}
+                  className="px-3.5 py-3 rounded-xl text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-700/80 transition cursor-pointer whitespace-nowrap"
+                  title="Crear desde cero eligiendo plantilla o en blanco"
+                >
+                  Desde plantilla o en blanco
+                </button>
+              </div>
+            </div>
+          </div>
 
           {/* Master Profile Status Banner */}
           <div className="mb-6 p-4 rounded-2xl border border-zinc-800 bg-zinc-900/50 flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
@@ -2510,25 +2759,13 @@ export default function App() {
             </div>
           </div>
 
-          {/* Welcome/Stats banner */}
-          <div className="mb-8 p-6 bg-zinc-900/40 rounded-2xl border border-zinc-800/80 backdrop-blur flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
-            <div>
-              <h2 className="text-lg font-semibold text-zinc-200">Panel de Control de Versiones</h2>
-              <p className="text-xs text-zinc-400 mt-1 max-w-2xl">
-                Crea variantes de currículums para adaptarlos a ofertas específicas de empleo utilizando el Asistente de IA. Cada versión mantiene su propio chat conversacional para que puedas iterar individualmente.
-              </p>
-            </div>
-            <div className="flex gap-4 self-stretch sm:self-auto justify-between border-t border-zinc-800 md:border-t-0 pt-4 md:pt-0">
-              <div className="bg-zinc-950 border border-zinc-800 px-4 py-2.5 rounded-xl text-center min-w-[90px]">
-                <span className="block text-2xl font-bold text-[#38BDF8]">{versions.length}</span>
-                <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-500">Versiones</span>
-              </div>
-              <div className="bg-zinc-950 border border-zinc-800 px-4 py-2.5 rounded-xl text-center min-w-[120px]">
-                <span className="block text-2xl font-bold text-emerald-400">
-                  {versions.reduce((acc, v) => acc + (v.chatHistory?.length || 0), 0)}
-                </span>
-                <span className="text-[10px] uppercase font-bold tracking-wider text-zinc-500">Mensajes IA</span>
-              </div>
+          {/* Stats compactos de versiones guardadas */}
+          <div className="mb-6 flex items-center justify-between gap-3 px-4 py-3 bg-zinc-900/40 rounded-xl border border-zinc-800/70">
+            <span className="text-xs font-semibold text-zinc-300">Tus versiones guardadas</span>
+            <div className="flex items-center gap-3 text-xs">
+              <span className="text-zinc-400 whitespace-nowrap"><strong className="text-[#38BDF8] text-sm">{versions.filter(v => !v.isDraft).length}</strong> versiones</span>
+              <span className="text-zinc-600">·</span>
+              <span className="text-zinc-400 whitespace-nowrap"><strong className="text-emerald-400 text-sm">{versions.reduce((acc, v) => acc + (v.chatHistory?.length || 0), 0)}</strong> mensajes IA</span>
             </div>
           </div>
 
@@ -2664,25 +2901,6 @@ export default function App() {
           {/* CV GRID */}
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
 
-            {/* Create Card Button (oculta en móvil: el header ya tiene "Nuevo Currículum") */}
-            <button
-              onClick={handleOpenCreateModal}
-              className="hidden md:flex flex-col items-center justify-center p-8 min-h-[260px] rounded-2xl border-2 border-dashed border-zinc-800 hover:border-sky-500/50 bg-zinc-900/10 hover:bg-zinc-900/40 transition-all duration-300 group shadow-sm text-center relative overflow-hidden cursor-pointer"
-            >
-              {/* Decorative radial blur on hover */}
-              <div className="absolute inset-0 bg-sky-500/0 group-hover:bg-sky-500/5 blur-xl transition-all duration-300 pointer-events-none" />
-
-              <div className="w-14 h-14 bg-zinc-900 group-hover:bg-[#0284C7] rounded-full flex items-center justify-center text-zinc-400 group-hover:text-white transition-all duration-300 shadow-md group-hover:shadow-lg group-hover:shadow-sky-500/20 mb-4 border border-zinc-800">
-                <Plus className="w-7 h-7 transform group-hover:rotate-90 transition-transform duration-300" />
-              </div>
-              <span className="text-sm font-bold text-zinc-300 group-hover:text-[#38BDF8] transition-colors duration-200">
-                Crear Nueva Versión
-              </span>
-              <p className="text-[11px] text-zinc-500 mt-2 max-w-[200px] leading-relaxed">
-                Elige la plantilla clásica, ejecutiva, minimalista o carga tu archivo
-              </p>
-            </button>
-
             {/* Empty State when Search filters yield 0 results */}
             {filteredVersions.length === 0 && (
               <div className="col-span-1 md:col-span-2 lg:col-span-3 xl:col-span-3 p-8 rounded-2xl border border-zinc-800/90 bg-zinc-900/30 flex flex-col items-center justify-center text-center">
@@ -2735,18 +2953,25 @@ export default function App() {
                   <div>
                     {/* Badge & Template Type Indicator */}
                     <div className="flex justify-between items-start mb-3">
-                      <span className={`text-[9px] font-bold tracking-wider px-2 py-0.5 rounded-full uppercase border ${v.templateType === 'esteban'
-                        ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
-                        : v.templateType === 'ejecutivo'
-                          ? 'bg-teal-500/10 text-teal-400 border-teal-500/20'
-                          : v.templateType === 'minimalista'
-                            ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
-                            : v.templateType === 'fotografico'
-                              ? 'bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20'
-                              : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
-                        }`}>
-                        {v.templateType === 'esteban' ? 'Corporativo Premium' : v.templateType === 'ejecutivo' ? 'Diseño Ejecutivo' : v.templateType === 'minimalista' ? 'Diseño Minimal' : v.templateType === 'fotografico' ? 'Diseño con Foto' : 'Importado Custom'}
-                      </span>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className={`text-[9px] font-bold tracking-wider px-2 py-0.5 rounded-full uppercase border ${v.templateType === 'esteban'
+                          ? 'bg-sky-500/10 text-sky-400 border-sky-500/20'
+                          : v.templateType === 'ejecutivo'
+                            ? 'bg-teal-500/10 text-teal-400 border-teal-500/20'
+                            : v.templateType === 'minimalista'
+                              ? 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                              : v.templateType === 'fotografico'
+                                ? 'bg-fuchsia-500/10 text-fuchsia-400 border-fuchsia-500/20'
+                                : 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20'
+                          }`}>
+                          {v.templateType === 'esteban' ? 'Corporativo Premium' : v.templateType === 'ejecutivo' ? 'Diseño Ejecutivo' : v.templateType === 'minimalista' ? 'Diseño Minimal' : v.templateType === 'fotografico' ? 'Diseño con Foto' : 'Importado Custom'}
+                        </span>
+                        {v.isBase && (
+                          <span className="text-[9px] font-bold tracking-wider px-2 py-0.5 rounded-full uppercase bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">
+                            CV Base
+                          </span>
+                        )}
+                      </div>
 
                       <span className="text-[10px] text-zinc-500 font-mono">
                         ID: {v.id.substring(0, 8)}
@@ -2873,6 +3098,19 @@ export default function App() {
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
+                      {/* Set / view Base */}
+                      <button
+                        onClick={(e) => handleSetBaseVersion(v.id, e)}
+                        className={`p-1.5 rounded-lg transition ${v.isBase
+                          ? 'text-emerald-400 bg-emerald-500/10'
+                          : 'text-zinc-400 hover:text-emerald-300 hover:bg-zinc-800'
+                          }`}
+                        title={v.isBase ? 'Versión base actual para nuevas adaptaciones' : 'Usar como versión base para futuras versiones'}
+                        aria-label={v.isBase ? 'Versión base actual' : 'Marcar como versión base'}
+                      >
+                        <Award className="w-3.5 h-3.5" />
+                      </button>
+
                       {/* Duplicate */}
                       <button
                         onClick={(e) => handleDuplicateVersion(v.id, e)}
@@ -3833,7 +4071,7 @@ export default function App() {
 
           <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-none">
             <button
-              onClick={() => setActiveVersionId(null)}
+              onClick={handleGoToDashboard}
               className="flex items-center justify-center gap-1.5 h-9 w-9 sm:w-auto px-0 sm:px-3 text-xs font-semibold text-zinc-300 hover:text-white bg-zinc-900/70 sm:bg-zinc-800/50 hover:bg-zinc-800 rounded-xl border border-zinc-700/60 transition cursor-pointer shrink-0"
               title="Volver al panel"
               aria-label="Volver al panel"
@@ -4325,7 +4563,7 @@ export default function App() {
         <>
           <div
             className="fixed inset-0 z-[85] bg-black/50 backdrop-blur-[1px] lg:hidden"
-            onClick={() => setIsAssistantOpen(false)}
+            onClick={handleCloseAssistant}
             aria-hidden="true"
           />
           <div
@@ -4350,7 +4588,27 @@ export default function App() {
               layoutStatus={layoutStatus}
               onAutoDistributeChange={setAutoDistribute}
               onOpenImportModal={() => setIsImportModalOpen(true)}
-              onClose={() => setIsAssistantOpen(false)}
+              onClose={handleCloseAssistant}
+              onBeforeApplyAiCv={handleBeforeApplyAiCv}
+              autoFocusInput={chatAutoFocus}
+              sessionNotice={
+                activeVersionId && versions.find(v => v.id === activeVersionId)?.isDraft
+                  ? {
+                      text: 'Nueva versión desde tu CV base: pega la oferta laboral. Cuando la IA adapte tu CV, la versión se registrará automáticamente en tu panel sin modificar la base.',
+                      tone: 'info'
+                    }
+                  : activeVersionId && committedSessionVersionId === activeVersionId
+                    ? {
+                        text: 'Esta nueva versión ya está guardada en tu panel (dashboard). Puedes seguir afinándola por chat o exportarla a PDF.',
+                        tone: 'success'
+                      }
+                    : (activeVersionId && versions.find(v => v.id === activeVersionId)?.isBase)
+                      ? {
+                          text: 'Estás en tu CV base protegido: si la IA adapta algo para una oferta, se creará y guardará como una nueva versión independiente.',
+                          tone: 'info'
+                        }
+                      : null
+              }
             />
           </div>
         </>
@@ -4358,7 +4616,7 @@ export default function App() {
 
       {/* Floating Status Toast for Exports & Diagnostics */}
       {exportToast && (
-        <div className="fixed bottom-5 right-5 z-[120] max-w-sm p-3.5 bg-zinc-900/95 border border-zinc-700 rounded-xl shadow-2xl backdrop-blur flex items-center gap-3 animate-in fade-in slide-in-from-bottom-3 duration-200">
+        <div className="fixed top-20 right-4 sm:right-6 z-[120] max-w-sm p-3.5 bg-zinc-900/95 border border-zinc-700 rounded-xl shadow-2xl backdrop-blur flex items-center gap-3 animate-in fade-in slide-in-from-bottom-3 duration-200">
           <div
             className={`w-2.5 h-2.5 rounded-full shrink-0 ${exportToast.type === 'error'
               ? 'bg-rose-500 animate-pulse'

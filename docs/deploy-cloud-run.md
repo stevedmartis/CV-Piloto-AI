@@ -135,6 +135,38 @@ curl -s https://cv-piloto-635234966392.us-central1.run.app/api/health
   - Escritorio 1440×900: chat abierto por defecto en panel derecho, documento visible sin solaparse (`pr.right <= drawer.left`); al cerrar queda el FAB y al reabrir vuelve el panel. Las 3 pestañas scrollean internamente en móvil y escritorio. `pageerrors` vacío.
   - Exportación vectorial desde la pestaña Documento en producción: 2 páginas lógicas → PDF de 2 páginas incluso con papel Letter y márgenes iOS.
 
+## Descarga PDF directa en iOS/móvil y vectorial en escritorio (revisión `cv-piloto-00012-p9l`)
+
+- **Problema en `cv-piloto-00011-vd7` (capturas `IMG_7555`/`IMG_7556`):** en iPhone el PDF vectorial seguía saliendo con **4 páginas físicas** donde la 1 y la 3 tenían toda la información (con sus pies) y la **2 y la 4 estaban 100 % en blanco** (medido píxel a píxel: 0 tinta fuera del badge del visor).
+- **Causa:** Chrome en iOS usa **WebKit**, que en la fragmentación de impresión **no usa la altura reducida por `zoom`** (ni por `transform`) de la página hija en flujo para calcular los fragmentos de página. Aunque visualmente la página escalada cabía, WebKit calculaba `279 mm` dentro de un fragmento de ~`251 mm` y emitía un fragmento vacío adicional tras cada hoja. Se probó incluso envolviendo en `position: absolute` con `transform: scale`: en Blink de escritorio desaparecían pies de página 1 y 2.
+- **Solución definitiva sin pasar por el paginador de WebKit en móvil:**
+  - Helper `isMobilePdfDevice()` en `App.tsx` (`innerWidth < 1024` o UA `iPhone|iPad|iPod|Android` o iPad con UA de Mac y `maxTouchPoints > 1`): `handleOpenInNewTab` **delega a `handleDownloadPdf`** (`html2canvas` + `jsPDF`, formato `210 × 279 mm`, exactamente 1 imagen por página PDF). Cada hoja PDF se genera directamente: **imposible** que salgan hojas blancas intercaladas o recortes, y no abre popups ni diálogo de impresión.
+  - `PrintPreviewModal` en móvil (`!isDesktopPreview`) muestra **un único botón principal “Descargar PDF”** (`onDownloadPdf`) y banner “Se descarga el PDF directo con el diseño exacto de la app: sin páginas blancas ni cortes”; el chip inferior pasa a “Diseño 1:1 con la app”. El toast de exportación se movió a `top-20 right-4` para no tapar al Asistente IA.
+  - **Escritorio (`>=1024 px` no móvil)** conserva la vía vectorial con texto seleccionable ATS (`zoom` version conocida buena en Blink), que en local pasó todas las pruebas con todos los pies presentes.
+- **Verificado en producción (`cv-piloto-00012-p9l`):** con User-Agent real de Chrome iOS (`CriOS`) y preferencia de exportación `vector_tab`, hacer clic en el botón azul del header descargó `CV Prod iOS.pdf` directamente, con **0 popups** y **2 páginas exactas** (igual que las 2 páginas lógicas del DOM). Commit `370d073`.
+
+## Flujo “Crear nueva versión” directo con Asistente IA y CV base protegido (revisión `cv-piloto-00013-pdc`)
+
+- **Dashboard orientado a la tarea principal (adaptar a una oferta con IA), no al modal largo de plantillas:**
+  - Nueva **tarjeta hero “Crear nueva versión” como primera card bajo el header** (`#create-version-hero-card`, visible en móvil y escritorio, sobre el banner “Perfil Base Activo” y los filtros). Texto: partir del CV base mejorado y pegar la oferta; botón principal “Abrir chat con mi CV base” y enlace secundario “Desde plantilla o en blanco”.
+  - Header del dashboard: botón azul principal pasa de “Nuevo Currículum” a **“Crear nueva versión”** (`handleStartNewVersionWithAi`); se conserva **“Desde plantilla”** como botón secundario que sí abre el modal largo `isCreateModalOpen` para empezar de cero o cambiar diseño. Fila de botones compacta en móvil (`flex-nowrap`) para caber en una línea. Se quitó la card auxiliar de creación del grid (la cuadrícula muestra solo versiones guardadas) y el banner genérico se reemplazó por una barra compacta de conteos.
+- **Qué es la versión base (`CVVersion.isBase`):**
+  - Al subir el primer CV optimizado (`save_master`), si aún no hay versión base se marca automáticamente `isBase: true`. `getPreferredBaseVersion` usa la marcada `isBase`; si el usuario legacy no tiene flag, la primera versión generada tras subir CV (si existe `masterProfile`); y como último recurso la más reciente.
+  - En las cards del panel aparece la etiqueta **`CV Base`** y un botón de medalla (`Award`) para marcar cualquier versión como nueva base (`handleSetBaseVersion`). Duplicar una card crea la copia con `isBase: false`.
+- **Flujo “Crear nueva versión” (`handleStartNewVersionWithAi`):**
+  - Carga los datos de la versión base (con su `templateType` y `themeColors`) en un **borrador de sesión independiente** (`isDraft: true`, `originalData` del original/base, `chatHistory: []`), selecciona pestaña `Documento`, abre el **Asistente IA automáticamente** (`isAssistantOpen = true`) y **enfoca la caja de texto** tras 260 ms (`autoFocusInput` en `AiChatPanel`).
+  - La base no se toca. Si el usuario **vuelve al panel sin usar el borrador**, `handleGoToDashboard` lo elimina (si tiene cambios manuales o chat lo conserva como versión normal para no perder trabajo). También se limpian borradores antiguos al cargar desde `localStorage` o al abrir otro flujo nuevo.
+- **Creación/registro de la nueva versión cuando edita la IA (`onBeforeApplyAiCv` en `AiChatPanel`):**
+  - `AiChatPanel` llama `onBeforeApplyAiCv(sanitizedResultCv, textToSend)` justo antes de `setCvData`. En `App.handleBeforeApplyAiCv`:
+    - Si la versión activa es `isDraft`: la convierte en versión real (`isDraft: false`) en el mismo id, con nombre `CV <Nombre> · <título adaptado por IA>` (truncado y con sufijo horario si ya existe), guarda `data`, chat y fecha (`lastModified`), muestra banner verde en el chat y toast “Nueva versión creada y registrada en tu panel de versiones.”. **Las instrucciones siguientes del mismo chat iteran sobre esa misma versión** (no crea una por cada mensaje).
+    - Si el usuario abrió directamente la **versión base (`isBase`)** y la IA adapta algo: **ramifica automáticamente a una nueva versión** (`cv-<timestamp>`), conservando `originalData` = base previa y `chatHistory`, protegiendo la base con `skipLoadForVersionIdRef` para que el efecto de carga de versión no pise `cvData`/`chatHistory` en el mismo batch.
+    - Si abre una versión existente no-base desde el panel: itera sobre esa versión como antes (para pulir una postulación concreta).
+- **Verificado E2E en producción (`cv-piloto-00013-pdc`, escritorio 1440×900 y móvil 390×844 con UA `CriOS` de iPhone, interceptando `/api/tailor-cv`):**
+  - Hero card es la primera card bajo `<main>`; clic entra al editor con `Documento` visible, Asistente abierto y textarea enfocada (`document.activeElement` = textarea).
+  - 1.ª instrucción de IA: crea 1 nueva versión registrada (`nonDraft` 1→2, `drafts` 0), nombre con título adaptado, chat de 2 mensajes, **base sin modificar** (`SENIOR FULL STACK BASE`), documento actualizado en vista previa y banner de confirmación.
+  - 2.ª instrucción: mantiene el mismo número de versiones (refina la nueva). Al volver al panel aparece la card nueva y **al tocarla se abre con el título y cambios adaptados**.
+  - En local también se verificó: descarte de borrador abandonado sin cambios, y protección de la versión base abierta directamente (crea versión derivada y deja `isBase` intacta). `pageerrors` vacío.
+
 ## Limitaciones conocidas de esta v0 (a resolver en F1)
 
 - **Sin login**: es una beta pública. Cualquiera con la URL puede usar la app; el rate limit es por IP, en memoria y por instancia (con `max-instances 2` es aproximado) — sirve para proteger la cuota de Gemini, no como control de acceso.
